@@ -1,5 +1,5 @@
 load("//proto:defs.bzl", "proto_library")
-load(":test_rules.bzl", "archive", "import_path_conflict_test", "proto_sources_test")
+load(":test_rules.bzl", "archive", "descriptor_set_test", "proto_sources_test", "transitive_descriptor_sets_test")
 
 proto_library(
     name = "base",
@@ -42,9 +42,13 @@ proto_library(
     srcs = ["base.proto"],
 )
 
+# Groups targets without files of its own. `:base` and `:base_again` provide the same file, which is allowed.
 proto_library(
-    name = "base_impostor",
-    srcs = {"tests/base.proto": "left.proto"},
+    name = "umbrella",
+    deps = [
+        ":base_again",
+        ":top",
+    ],
 )
 
 proto_sources_test(
@@ -77,19 +81,31 @@ proto_sources_test(
     transitive = True,
 )
 
-import_path_conflict_test(
-    name = "different_files_with_same_import_path_conflict_test",
-    expected = "import path `tests/base.proto` is claimed by both <source artifact tests/base.proto> and <source artifact tests/left.proto>",
-    targets = [
-        ":base",
-        ":base_impostor",
-    ],
+descriptor_set_test(
+    name = "descriptor_set_is_not_empty_test",
+    target = ":top",
 )
 
-import_path_conflict_test(
-    name = "same_file_with_same_import_path_does_not_conflict_test",
-    targets = [
-        ":base",
-        ":base_again",
+transitive_descriptor_sets_test(
+    name = "transitive_descriptor_sets_include_diamond_once_test",
+    expected = [
+        "base.desc",
+        "left.desc",
+        "right.desc",
+        "top.desc",
     ],
+    target = ":top",
+)
+
+transitive_descriptor_sets_test(
+    name = "transitive_descriptor_sets_without_srcs_include_deps_test",
+    expected = [
+        "base.desc",
+        "base_again.desc",
+        "left.desc",
+        "right.desc",
+        "top.desc",
+        "umbrella.desc",
+    ],
+    target = ":umbrella",
 )

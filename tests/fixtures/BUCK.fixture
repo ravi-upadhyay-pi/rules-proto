@@ -1,0 +1,85 @@
+# Built by `tests/check_failures.sh`. The file name keeps these failing targets out of `buck2 build //...`.
+load("@rules_proto//proto:defs.bzl", "proto_library")
+
+proto_library(
+    name = "base",
+    srcs = ["base.proto"],
+)
+
+proto_library(
+    name = "other_base",
+    srcs = {"fixtures/base.proto": "other_base.proto"},
+)
+
+proto_library(
+    name = "middle",
+    srcs = ["middle.proto"],
+    deps = [":base"],
+)
+
+proto_library(
+    name = "valid",
+    srcs = ["top.proto"],
+    deps = [
+        ":base",
+        ":middle",
+    ],
+)
+
+proto_library(
+    name = "syntax_error",
+    srcs = ["syntax_error.proto"],
+)
+
+proto_library(
+    name = "missing_dep",
+    srcs = ["middle.proto"],
+)
+
+proto_library(
+    name = "missing_well_known_dep",
+    srcs = ["well_known_import.proto"],
+)
+
+proto_library(
+    name = "transitive_only_dep",
+    srcs = ["top.proto"],
+    deps = [":middle"],
+)
+
+proto_library(
+    name = "unused_dep",
+    srcs = ["base.proto"],
+    deps = [":middle"],
+)
+
+proto_library(
+    name = "conflict_between_deps",
+    deps = [
+        ":base",
+        ":other_base",
+    ],
+)
+
+proto_library(
+    name = "conflict_with_transitive_dep",
+    srcs = {
+        "fixtures/base.proto": "other_base.proto",
+        "fixtures/top.proto": "top.proto",
+    },
+    deps = [":middle"],
+)
+
+export_file(
+    name = "base_again",
+    src = "base.proto",
+    out = "base.proto",
+)
+
+proto_library(
+    name = "repeated_src",
+    srcs = [
+        "base.proto",
+        ":base_again",
+    ],
+)

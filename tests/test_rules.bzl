@@ -1,6 +1,6 @@
 """Test rules that inspect the `ProtoInfo` of `proto_library` targets."""
 
-load("//proto:defs.bzl", "ProtoInfo", "find_import_path_conflict")
+load("//proto:defs.bzl", "ProtoInfo")
 
 def _proto_sources_test_impl(ctx: AnalysisContext) -> list[Provider]:
     info = ctx.attrs.target[ProtoInfo]
@@ -21,20 +21,36 @@ proto_sources_test = rule(
     },
 )
 
-def _import_path_conflict_test_impl(ctx: AnalysisContext) -> list[Provider]:
-    conflict = find_import_path_conflict([
-        named_source
-        for target in ctx.attrs.targets
-        for named_source in target[ProtoInfo].direct_sources.items()
-    ])
-    return _diff_test(ctx, expected = [ctx.attrs.expected], actual = [conflict or ""])
+def _descriptor_set_test_impl(ctx: AnalysisContext) -> list[Provider]:
+    return [
+        DefaultInfo(),
+        ExternalRunnerTestInfo(
+            type = "custom",
+            command = ["test", "-s", ctx.attrs.target[ProtoInfo].descriptor_set],
+            run_from_project_root = True,
+        ),
+    ]
 
-import_path_conflict_test = rule(
-    doc = "Passes when combining `targets` reports the `expected` conflict, or none when `expected` is empty.",
-    impl = _import_path_conflict_test_impl,
+descriptor_set_test = rule(
+    doc = "Passes when the descriptor set of `target` is not empty.",
+    impl = _descriptor_set_test_impl,
+    attrs = {"target": attrs.dep(providers = [ProtoInfo])},
+)
+
+def _transitive_descriptor_sets_test_impl(ctx: AnalysisContext) -> list[Provider]:
+    descriptor_sets = ctx.attrs.target[ProtoInfo].transitive_descriptor_sets.traverse()
+    return _diff_test(
+        ctx,
+        expected = sorted(ctx.attrs.expected),
+        actual = sorted([descriptor_set.short_path for descriptor_set in descriptor_sets]),
+    )
+
+transitive_descriptor_sets_test = rule(
+    doc = "Passes when `target` provides exactly the `expected` descriptor set files.",
+    impl = _transitive_descriptor_sets_test_impl,
     attrs = {
-        "expected": attrs.string(default = ""),
-        "targets": attrs.list(attrs.dep(providers = [ProtoInfo])),
+        "expected": attrs.list(attrs.string()),
+        "target": attrs.dep(providers = [ProtoInfo]),
     },
 )
 

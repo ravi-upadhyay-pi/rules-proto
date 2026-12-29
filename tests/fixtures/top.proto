@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package rules_proto.fixtures;
+
+import "fixtures/base.proto";
+import "fixtures/middle.proto";
+
+message Top {
+  Base base = 1;
+  Middle middle = 2;
+}
