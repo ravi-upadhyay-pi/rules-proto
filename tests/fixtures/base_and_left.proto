@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package rules_proto.tests;
+
+import "tests/base.proto";
+import "tests/left.proto";
+
+message BaseAndLeft {
+  Base base = 1;
+  Left left = 2;
+}

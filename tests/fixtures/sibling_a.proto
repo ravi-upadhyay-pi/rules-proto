@@ -1,0 +1,5 @@
+syntax = "proto3";
+
+package rules_proto.tests;
+
+message SiblingA {}

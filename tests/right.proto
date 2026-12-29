@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package rules_proto.tests;
+
+import "tests/base.proto";
+
+message Right {
+  Base base = 1;
+}
