@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package rules_proto.tests;
+
+import "tests/sibling_a.proto";
+
+message SiblingB {
+  SiblingA a = 1;
+}

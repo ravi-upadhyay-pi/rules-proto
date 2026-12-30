@@ -1,0 +1,113 @@
+/// Pure decoder for serialized protobuf `FileDescriptorSet` messages.
+namespace descriptor
+
+/// One compiled `.proto` file.
+pub struct FileDescriptor {
+    pub import_path: str
+    pub imports: Vec<str>
+    /// Serialized `FileDescriptorProto`.
+    pub bytes: Vec<u8>
+}
+
+/// A string or message field, as a byte range of its message.
+@derive(Copy)
+pub struct Field {
+    pub number: u64
+    pub start: u64
+    pub end: u64
+}
+
+/// A decoded number and the position after it.
+@derive(Copy)
+pub struct Varint {
+    pub value: u64
+    pub end: u64
+}
+
+pub struct MalformedDescriptor { pub reason: str }
+
+// Field numbers from `google/protobuf/descriptor.proto`.
+const SET_FILE: u64 = 1
+const FILE_NAME: u64 = 1
+const FILE_DEPENDENCY: u64 = 3
+const FILE_OPTION_DEPENDENCY: u64 = 15
+const MAX_FIELD_NUMBER: u64 = 536870911
+
+const WIRE_VARINT: u64 = 0
+const WIRE_FIXED64: u64 = 1
+const WIRE_LENGTH_DELIMITED: u64 = 2
+const WIRE_FIXED32: u64 = 5
+
+/// Reads the files of a serialized `FileDescriptorSet`.
+pub fn parse_descriptor_set(message: [u8]) -> Vec<FileDescriptor> fails { MalformedDescriptor } {
+    let files: Vec<FileDescriptor> = []
+    for field in length_delimited_fields(message)? {
+        if field.number == SET_FILE { files.push(parse_file(message[field.start..field.end])?) }
+    }
+    files
+}
+
+priv fn parse_file(message: [u8]) -> FileDescriptor fails { MalformedDescriptor } {
+    let import_path = ""
+    let imports: Vec<str> = []
+    for field in length_delimited_fields(message)? {
+        if field.number == FILE_NAME { import_path = parse_text(message[field.start..field.end])? }
+        if field.number == FILE_DEPENDENCY || field.number == FILE_OPTION_DEPENDENCY { imports.push(parse_text(message[field.start..field.end])?) }
+    }
+    let bytes = std.bytes.Bytes.with_capacity(message.len())
+    bytes.push_bytes(message)
+    FileDescriptor { import_path, imports, bytes: std.bytes.Bytes.into_vec(move bytes) }
+}
+
+priv fn parse_text(bytes: [u8]) -> str fails { MalformedDescriptor } {
+    std.bytes.to_str(bytes) catch {
+        std.Malformed { .. } => fail MalformedDescriptor { reason: "invalid UTF-8" }
+    }
+}
+
+/// Returns the string and message fields of a serialized message, skipping numeric fields.
+pub fn length_delimited_fields(message: [u8]) -> Vec<Field> fails { MalformedDescriptor } {
+    let fields: Vec<Field> = []
+    let position: u64 = 0
+    while position < message.len() {
+        let tag = read_varint(message, position)?
+        let field_number = tag.value >> 3
+        if field_number == 0 || field_number > MAX_FIELD_NUMBER { fail MalformedDescriptor { reason: "invalid field number $field_number" } }
+        let wire_type = tag.value & 7
+        let start = tag.end
+        let size: u64 = 0
+        match wire_type {
+            WIRE_VARINT => start = read_varint(message, tag.end)?.end
+            WIRE_FIXED64 => size = 8
+            WIRE_LENGTH_DELIMITED => {
+                let length = read_varint(message, tag.end)?
+                start = length.end
+                size = length.value
+            }
+            WIRE_FIXED32 => size = 4
+            _ => fail MalformedDescriptor { reason: "unsupported wire type $wire_type" }
+        }
+        if size > message.len() - start { fail MalformedDescriptor { reason: "truncated field" } }
+        position = start + size
+        if wire_type == WIRE_LENGTH_DELIMITED { fields.push(Field { number: field_number, start, end: position }) }
+    }
+    fields
+}
+
+/// Reads the varint that begins at `start`.
+pub fn read_varint(message: [u8], start: u64) -> Varint fails { MalformedDescriptor }
+requires start <= message.len()
+ensures { varint => varint.end > start && varint.end <= message.len() }
+{
+    let value: u64 = 0
+    let shift: u64 = 0
+    for position in start..message.len() {
+        let byte = message[position].to_u64()
+        // A 64-bit value has nine groups of seven bits and one last bit.
+        if shift == 63 && byte > 1 { fail MalformedDescriptor { reason: "varint is longer than 64 bits" } }
+        value |= (byte & 0x7f) << shift
+        if byte < 0x80 { return Varint { value, end: position + 1 } }
+        shift += 7
+    }
+    fail MalformedDescriptor { reason: "truncated varint" }
+}

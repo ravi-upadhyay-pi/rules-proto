@@ -1,0 +1,465 @@
+namespace compile_proto
+
+test "readVarint_multipleBytes_returnsValueAndEnd" {
+    // Arrange: 150 takes two bytes and follows an unrelated byte.
+    let message: [u8] = [0x00, 0x96, 0x01]
+
+    // Act: read from the second byte.
+    let varint = descriptor.read_varint(message, 1)?
+
+    // Assert: both bytes were read.
+    assert varint.value == 150
+    assert varint.end == 3
+}
+
+test "readVarint_missingLastByte_fails" {
+    // Arrange: the only byte says that another one follows.
+    let message: [u8] = [0x96]
+
+    // Act: read past the end.
+    let result = try descriptor.read_varint(message, 0)
+
+    // Assert: the error names the problem.
+    assert reason_of(result.err()) == "truncated varint"
+}
+
+test "readVarint_moreThan64Bits_fails" {
+    // Arrange: the tenth byte holds more than the one bit that is left.
+    let message: [u8] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]
+
+    // Act: read the varint.
+    let result = try descriptor.read_varint(message, 0)
+
+    // Assert: the value is refused.
+    assert reason_of(result.err()) == "varint is longer than 64 bits"
+}
+
+test "readVarint_anyU64_roundTripsEncodedBytes" {
+    verify.property(name: "readVarint_anyU64", seed: 1, trials: 200) { mut t =>
+        // Arrange: encode a value of any size between unrelated bytes.
+        let value = t.draw<u64>() >> t.pick(64)
+        let message = std.bytes.Bytes.new()
+        message.push_bytes(t.bytes(8))
+        let start = message.len()
+        push_varint(mut message, value)
+        let end = message.len()
+        message.push_bytes(t.bytes(8))
+
+        // Act: read it back.
+        let result = try descriptor.read_varint(message, start)
+
+        // Assert: the value and its end match what was written.
+        if result is .Ok(varint) { varint.value == value && varint.end == end } else { false }
+    }
+}
+
+test "lengthDelimitedFields_everyWireType_returnsOnlyLengthDelimited" {
+    // Arrange: field 1 is a varint, 2 is fixed64, 3 holds "hi", 4 is fixed32, and 5 is empty.
+    let message: [u8] = [0x08, 0x96, 0x01, 0x11, 1, 2, 3, 4, 5, 6, 7, 8, 0x1a, 0x02, 'h', 'i', 0x25, 1, 2, 3, 4, 0x2a, 0x00]
+
+    // Act: read the fields.
+    let fields = descriptor.length_delimited_fields(message)?
+
+    // Assert: numeric fields are skipped.
+    assert fields.len() == 2
+    assert fields[0].number == 3
+    assert std.bytes.eq(message[fields[0].start..fields[0].end], "hi")
+    assert fields[1].number == 5
+    assert fields[1].start == fields[1].end
+}
+
+test "lengthDelimitedFields_truncatedVarint_fails" {
+    // Arrange: the value of a varint field stops before its last byte.
+    let message: [u8] = [0x08, 0x96]
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: the error names the varint.
+    assert reason_of(result.err()) == "truncated varint"
+}
+
+test "lengthDelimitedFields_missingPayload_fails" {
+    // Arrange: a varint field has a tag but no value.
+    let message: [u8] = [0x08]
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: the missing value is an error.
+    assert reason_of(result.err()) == "truncated varint"
+}
+
+test "lengthDelimitedFields_truncatedFixed64_fails" {
+    // Arrange: a fixed64 field has seven of its eight bytes.
+    let message: [u8] = [0x11, 1, 2, 3, 4, 5, 6, 7]
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: the short field is an error.
+    assert reason_of(result.err()) == "truncated field"
+}
+
+test "lengthDelimitedFields_truncatedFixed32_fails" {
+    // Arrange: a fixed32 field has three of its four bytes.
+    let message: [u8] = [0x25, 1, 2, 3]
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: the short field is an error.
+    assert reason_of(result.err()) == "truncated field"
+}
+
+test "lengthDelimitedFields_truncatedText_fails" {
+    // Arrange: a text field promises five bytes but has two.
+    let message: [u8] = [0x1a, 0x05, 'h', 'i']
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: the short field is an error.
+    assert reason_of(result.err()) == "truncated field"
+}
+
+test "lengthDelimitedFields_groupWireType_fails" {
+    // Arrange: a field starts a group, which descriptors never use.
+    let message: [u8] = [0x0b]
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: the error names the wire type.
+    assert reason_of(result.err()) == "unsupported wire type 3"
+}
+
+test "lengthDelimitedFields_arbitraryBytes_neverTrapsAndStaysInBounds" {
+    let fields_seen: u64 = 0
+    verify.property(name: "lengthDelimitedFields_arbitraryBytes", seed: 1, trials: 200) { mut t =>
+        // Arrange: up to three valid text fields, then any bytes at all.
+        let message = std.bytes.Bytes.new()
+        for _ in 0..t.pick(4) {
+            let text = t.bytes(8)
+            message.push_byte(0x1a)
+            push_varint(mut message, text.len())
+            message.push_bytes(text)
+        }
+        message.push_bytes(t.bytes(16))
+
+        // Act: read the fields, which fails for many inputs.
+        let fields = try descriptor.length_delimited_fields(message)
+
+        // Assert: every field that was found lies inside the message.
+        let in_bounds = true
+        if fields is .Ok(found) {
+            for field in found {
+                fields_seen += 1
+                if field.start > field.end || field.end > message.len() { in_bounds = false }
+            }
+        }
+        in_bounds
+    }
+    assert fields_seen > 0
+}
+
+test "parseDescriptorSet_arbitraryBytes_neverTraps" {
+    let accepted: u64 = 0
+    let refused: u64 = 0
+    verify.property(name: "parseDescriptorSet_arbitraryBytes", seed: 1, trials: 200) { mut t =>
+        // Arrange: a file entry with any contents, so that parsing reaches the file itself.
+        let contents = t.bytes(32)
+        let message = std.bytes.Bytes.new()
+        message.push_byte(0x0a)
+        push_varint(mut message, contents.len())
+        message.push_bytes(contents)
+
+        // Act: parse the set.
+        let result = try descriptor.parse_descriptor_set(message)
+
+        // Assert: the file keeps its bytes, or the set is refused with a reason.
+        match result {
+            .Ok(files) => {
+                accepted += 1
+                files.len() == 1 && std.bytes.eq(files[0].bytes, contents)
+            }
+            .Err(error) => {
+                refused += 1
+                !error.reason.is_empty()
+            }
+        }
+    }
+    assert accepted > 0
+    assert refused > 0
+}
+
+test "parseDescriptorSet_fileWithImports_returnsPathAndImports" {
+    // Arrange: one file named "a" that imports "b" and "c".
+    let message: [u8] = [0x0a, 0x09, 0x0a, 0x01, 'a', 0x1a, 0x01, 'b', 0x1a, 0x01, 'c']
+
+    // Act: parse the set.
+    let files = descriptor.parse_descriptor_set(message)?
+
+    // Assert: the file and its raw bytes are kept.
+    assert files.len() == 1
+    assert files[0].import_path == "a"
+    assert files[0].imports == ["b", "c"]
+    assert std.bytes.eq(files[0].bytes, message[2..11])
+}
+
+test "findConflicts_sameContents_returnsNothing" {
+    // Arrange: two sets hold the same file, as when two deps share a dependency.
+    let sets = [set_with_file("one.desc", "a.proto", [1]), set_with_file("two.desc", "a.proto", [1])]
+
+    // Act: compare them.
+    let problems = find_conflicts(sets)
+
+    // Assert: sharing a file is allowed.
+    assert problems.is_empty()
+}
+
+test "findConflicts_differentContents_namesPathAndSets" {
+    // Arrange: two sets disagree about one file.
+    let sets = [set_with_file("one.desc", "a.proto", [1]), set_with_file("two.desc", "a.proto", [2])]
+
+    // Act: compare them.
+    let problems = find_conflicts(sets)
+
+    // Assert: the message says where to look.
+    assert problems == ["conflicting import path 'a.proto': different files in one.desc and two.desc"]
+}
+
+test "findConflicts_identicalSets_alwaysEmpty" {
+    verify.property(name: "findConflicts_identicalSets", seed: 1, trials: 200) { mut t =>
+        // Arrange: any file, in two sets.
+        let import_path = t.utf8(16)
+        let contents = t.bytes(32)
+        let sets = [set_with_file("one.desc", import_path, contents), set_with_file("two.desc", import_path, contents)]
+
+        // Act: compare the sets.
+        let problems = find_conflicts(sets)
+
+        // Assert: equal files never conflict.
+        problems.is_empty()
+    }
+}
+
+test "findConflicts_differingSamePath_alwaysReportsConflict" {
+    verify.property(name: "findConflicts_differingSamePath", seed: 1, trials: 200) { mut t =>
+        // Arrange: any file, and a copy with one byte changed.
+        let import_path = t.utf8(16)
+        let contents = t.bytes(32)
+        contents.push(0)
+        let changed = contents.clone()
+        let position = t.pick(changed.len())
+        changed[position] = changed[position] ^ 1
+        let sets = [set_with_file("one.desc", import_path, contents), set_with_file("two.desc", import_path, changed)]
+
+        // Act: compare the sets.
+        let problems = find_conflicts(sets)
+
+        // Assert: the one difference is reported once.
+        problems.len() == 1
+    }
+}
+
+test "findDepMismatches_depsMatchImports_returnsNothing" {
+    // Arrange: a file imports another file of its own target and one dependency.
+    let files = [file_importing("a.proto", ["b.proto", "dep.proto"]), file_importing("b.proto", [])]
+    let deps: Map<str, Vec<str>> = Map.new()
+    deps.insert("//:dep", ["dep.proto"])
+
+    // Act: compare imports with deps.
+    let problems = find_dep_mismatches(files, deps)
+
+    // Assert: own files need no dependency.
+    assert problems.is_empty()
+}
+
+test "findDepMismatches_unusedAndMissingDeps_describesBoth" {
+    // Arrange: the only dependency does not provide the only import.
+    let files = [file_importing("a.proto", ["missing.proto"])]
+    let deps: Map<str, Vec<str>> = Map.new()
+    deps.insert("//:unused", ["x.proto", "y.proto"])
+
+    // Act: compare imports with deps.
+    let problems = find_dep_mismatches(files, deps)
+
+    // Assert: each problem has its own sorted message.
+    assert problems == [
+        "missing direct dep for import 'missing.proto'",
+        "unused dep //:unused: none of [x.proto, y.proto] are imported",
+    ]
+}
+
+test "findDepMismatches_emptyDepPaths_reportsNoDirectSources" {
+    // Arrange: a dependency with no direct sources (such as an umbrella target).
+    let files = [file_importing("a.proto", [])]
+    let deps: Map<str, Vec<str>> = Map.new()
+    deps.insert("//:umbrella", [])
+
+    // Act: compare imports with deps.
+    let problems = find_dep_mismatches(files, deps)
+
+    // Assert: the diagnostic explains the dependency has no direct sources.
+    assert problems == ["unused dep //:umbrella: provides no direct sources"]
+}
+
+test "readVarint_zero_returnsZeroAndEnd" {
+    // Arrange: a single zero byte encodes varint 0.
+    let message: [u8] = [0x00]
+
+    // Act: read from index 0.
+    let varint = descriptor.read_varint(message, 0)?
+
+    // Assert: value is 0 and end advances by one byte.
+    assert varint.value == 0
+    assert varint.end == 1
+}
+
+test "readVarint_u64Max_returnsMaxAndEnd" {
+    // Arrange: ten-byte encoding of std.u64.MAX.
+    let message: [u8] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]
+
+    // Act: read from index 0.
+    let varint = descriptor.read_varint(message, 0)?
+
+    // Assert: value equals std.u64.MAX and consumes all ten bytes.
+    assert varint.value == std.u64.MAX
+    assert varint.end == 10
+}
+
+test "readVarint_emptySlice_fails" {
+    // Arrange: an empty byte slice.
+    let message: [u8] = []
+
+    // Act: attempt to read a varint.
+    let result = try descriptor.read_varint(message, 0)
+
+    // Assert: fails with truncated varint.
+    assert reason_of(result.err()) == "truncated varint"
+}
+
+test "lengthDelimitedFields_zeroFieldNumber_fails" {
+    // Arrange: tag 0 encodes invalid field number 0.
+    let message: [u8] = [0x00, 0x00]
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: field number 0 is rejected.
+    assert reason_of(result.err()) == "invalid field number 0"
+}
+
+test "lengthDelimitedFields_fieldNumberAboveMax_fails" {
+    // Arrange: field number 536870912 (2^29) with wire type 2.
+    let message = std.bytes.Bytes.new()
+    push_varint(mut message, 536870912 << 3 | 2)
+    message.push_byte(0x00)
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: out-of-range field number is rejected.
+    assert reason_of(result.err()) == "invalid field number 536870912"
+}
+
+test "lengthDelimitedFields_multiByteFieldTag_returnsFieldNumber" {
+    // Arrange: field 16 (tag 130 = 0x82, 0x01) holding "ok".
+    let message: [u8] = [0x82, 0x01, 0x02, 'o', 'k']
+
+    // Act: read the fields.
+    let fields = descriptor.length_delimited_fields(message)?
+
+    // Assert: field number 16 and payload are decoded accurately.
+    assert fields.len() == 1
+    assert fields[0].number == 16
+    assert std.bytes.eq(message[fields[0].start..fields[0].end], "ok")
+}
+
+test "lengthDelimitedFields_u64MaxLength_failsWithoutOverflow" {
+    // Arrange: field 1 length-delimited with declared length std.u64.MAX.
+    let message = std.bytes.Bytes.new()
+    message.push_byte(0x0a)
+    push_varint(mut message, std.u64.MAX)
+
+    // Act: read the fields.
+    let result = try descriptor.length_delimited_fields(message)
+
+    // Assert: rejected as truncated field without overflowing.
+    assert reason_of(result.err()) == "truncated field"
+}
+
+test "parseDescriptorSet_optionDependency_includesImport" {
+    // Arrange: file "a" with option_dependency (field 15, tag 0x7a) "opt.proto".
+    let message: [u8] = [0x0a, 0x0e, 0x0a, 0x01, 'a', 0x7a, 0x09, 'o', 'p', 't', '.', 'p', 'r', 'o', 't', 'o']
+
+    // Act: parse the descriptor set.
+    let files = descriptor.parse_descriptor_set(message)?
+
+    // Assert: option_dependency is recorded in imports.
+    assert files.len() == 1
+    assert files[0].import_path == "a"
+    assert files[0].imports == ["opt.proto"]
+}
+
+test "parseDescriptorSet_invalidUtf8Name_fails" {
+    // Arrange: file entry whose name field contains invalid UTF-8 bytes.
+    let message: [u8] = [0x0a, 0x04, 0x0a, 0x02, 0xff, 0xfe]
+
+    // Act: parse the descriptor set.
+    let result = try descriptor.parse_descriptor_set(message)
+
+    // Assert: invalid UTF-8 is rejected.
+    assert reason_of(result.err()) == "invalid UTF-8"
+}
+
+test "effectiveProtoPath_emptyOrSet_returnsDotOrValue" {
+    // Arrange: empty and non-empty proto_path strings.
+    let empty = ""
+    let non_empty = "sources"
+
+    // Act: normalize both values for protoc invocation.
+    let resolved_empty = effective_proto_path(empty)
+    let resolved_non_empty = effective_proto_path(non_empty)
+
+    // Assert: empty becomes "." while non-empty is preserved unchanged.
+    assert resolved_empty == "."
+    assert resolved_non_empty == "sources"
+}
+
+test "protocInputPath_flagOrArgfilePrefix_prependsDotSlash" {
+    // Arrange: a proto root directory with normal, dash-prefixed, and at-prefixed paths.
+    let root = "sources"
+
+    // Act: format positional protoc inputs.
+    let normal = protoc_input_path(root, "a.proto")
+    let dashed = protoc_input_path("", "-a.proto")
+    let at_file = protoc_input_path("", "@a.proto")
+
+    // Assert: normal paths stay intact while flag/@ prefixes get ./ prepended.
+    assert normal == "sources/a.proto"
+    assert dashed == "./-a.proto"
+    assert at_file == "./@a.proto"
+}
+
+priv fn reason_of(error: Option<descriptor.MalformedDescriptor>) -> str {
+    if error is .Some(malformed) { malformed.reason.clone() } else { "" }
+}
+
+priv fn set_with_file(path: str, import_path: str, contents: Vec<u8>) -> DescriptorSet {
+    DescriptorSet { path: path.clone(), files: [descriptor.FileDescriptor { import_path: import_path.clone(), imports: [], bytes: contents.clone() }] }
+}
+
+priv fn push_varint(mut message: std.bytes.Bytes, value: u64) {
+    let rest = value
+    while rest >= 0x80 {
+        message.push_byte((rest & 0x7f | 0x80).to_u8())
+        rest = rest >> 7
+    }
+    message.push_byte(rest.to_u8())
+}
+
+priv fn file_importing(import_path: str, imports: Vec<str>) -> descriptor.FileDescriptor {
+    descriptor.FileDescriptor { import_path: import_path.clone(), imports: imports.clone(), bytes: [] }
+}

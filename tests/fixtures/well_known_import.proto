@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package rules_proto.tests;
+
+import "google/protobuf/timestamp.proto";
+
+message Event {
+  google.protobuf.Timestamp time = 1;
+}
