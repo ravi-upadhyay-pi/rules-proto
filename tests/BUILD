@@ -1,5 +1,5 @@
-load("@rules_blood//weld:defs.bzl", "blood_binary", "blood_lint", "blood_test")
-load("//weld:defs.bzl", "proto_library")
+load("@rules_blood//rules:defs.bzl", "blood_binary", "blood_lint", "blood_test")
+load("//rules:defs.bzl", "proto_library")
 load(":starlark_core_test.bzl", "check_starlark_core")
 load(
     ":test_rules.bzl",
@@ -318,5 +318,5 @@ blood_lint(
 starlark_purity_test(
     name = "starlark_purity_test",
     starlark_rules = "//starlark:rules",
-    weld_rules = "//weld:rules",
+    weld_rules = "//rules:rules",
 )

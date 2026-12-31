@@ -1,7 +1,7 @@
 """Test rules for `proto_library` providers, compilation checks, `srcs` validation, and Starlark purity."""
 
 load(
-    "//weld:defs.bzl",
+    "//rules:defs.bzl",
     "ProtoInfo",
     "collect_direct_sources",
     "compile_proto_command",
@@ -139,7 +139,7 @@ def _starlark_purity_test_impl(ctx):
     return _single_test(ctx, command)
 
 starlark_purity_test = rule(
-    doc = "Verifies `//starlark:rules` stays build-system-agnostic and `//weld:rules` loads from it.",
+    doc = "Verifies `//starlark:rules` stays build-system-agnostic and `//rules:rules` loads from it.",
     impl = _starlark_purity_test_impl,
     attrs = _merge_attrs(_ASSERTIONS_ATTR, {
         "starlark_rules": attrs.dep(providers = [DefaultInfo]),

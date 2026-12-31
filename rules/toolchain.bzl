@@ -35,7 +35,7 @@ def proto_toolchain_dep():
             # Weld resolves a bare `//...` label in each target's owning repository, not the root project.
             fail(error)
     return attrs.toolchain_dep(
-        default = configured or "@rules_proto//weld:protoc",
+        default = configured or "@rules_proto//rules:protoc",
         providers = [ProtoToolchainInfo],
     )
 

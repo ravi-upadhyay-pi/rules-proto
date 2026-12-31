@@ -33,7 +33,7 @@ To use a different `protoc`, declare a toolchain and name it in your root `WELD`
 
 ```starlark
 # toolchains/BUILD, in a project whose repo is named `root`
-load("@rules_proto//weld:toolchain.bzl", "proto_toolchain")
+load("@rules_proto//rules:toolchain.bzl", "proto_toolchain")
 
 proto_toolchain(
     name = "proto",
@@ -60,7 +60,7 @@ The label must start with a repository prefix. Without one, as in `//toolchains:
 
 ```starlark
 # api/BUILD
-load("@rules_proto//weld:defs.bzl", "proto_library")
+load("@rules_proto//rules:defs.bzl", "proto_library")
 
 proto_library(
     name = "user_proto",
@@ -111,7 +111,7 @@ Rules that read `.proto` files, such as code generators, get them from the `Prot
 | `transitive_sources` | Transitive set of those dicts, for the target and all its `deps`. Multiple targets may provide the same import path with identical contents, so generators should deduplicate/merge entries. |
 
 ```starlark
-load("@rules_proto//weld:defs.bzl", "ProtoInfo")
+load("@rules_proto//rules:defs.bzl", "ProtoInfo")
 
 def _generate_impl(ctx):
     for sources in ctx.attrs.proto[ProtoInfo].transitive_sources.traverse():
@@ -122,7 +122,7 @@ def _generate_impl(ctx):
 ## Layout
 
 - `starlark/` — build-system-agnostic pure Starlark helpers (toolchain pins, download URLs, import-path mapping, and `compile_proto` request/arg builders).
-- `weld/` — thin Weld adapter exposing `proto_library`, `ProtoInfo`, `proto_toolchain`, `proto_toolchain_download`, and the default `//weld:protoc` archive/toolchain.
+- `rules/` — thin Weld adapter exposing `proto_library`, `ProtoInfo`, `proto_toolchain`, `proto_toolchain_download`, and the default `//rules:protoc` archive/toolchain.
 - `tools/` — Blood helper that invokes `protoc` and validates imports, `deps`, and descriptor conflicts.
 
 ## Development
