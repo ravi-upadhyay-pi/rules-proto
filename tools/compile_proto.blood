@@ -92,7 +92,7 @@ priv fn run(request_path: str, output: str, protoc: Vec<str>) -> u8 needs { std.
 }
 
 priv fn open_scratch_dir() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Env.var_non_empty("BUCK_SCRATCH_PATH") is .Some(base) {
+    if std.sys.Env.var_non_empty("WELD_SCRATCH_PATH") is .Some(base) {
         std.sys.Fs.make_dir_all(base)?
         return std.r#test.TempDir.new_in(std.sys.Fs.resolve(base)?, "compile_proto")?
     }

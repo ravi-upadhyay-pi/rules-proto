@@ -1,4 +1,4 @@
-/// Checks Buck2 tests run as commands and verifies `starlark/` purity.
+/// Checks Weld tests run as commands and verifies `starlark/` purity.
 ///
 /// Usage:
 ///   assertions equal <expected file> <actual file>
@@ -6,7 +6,7 @@
 ///   assertions empty <file>
 ///   assertions descriptor_files <file> <expected import paths...>
 ///   assertions compile <expected error, or empty for success> <command...>
-///   assertions starlark_purity --starlark <files...> --buck2 <files...>
+///   assertions starlark_purity --starlark <files...> --weld <files...>
 ///
 /// `compile` replaces the argument `{output}` with a temporary file.
 namespace assertions
@@ -129,21 +129,21 @@ priv fn check_compile(expected_error: str, command_line: Vec<str>) needs { std.s
 
 priv fn check_starlark_purity(args: Vec<str>) needs { std.sys.Fs } fails { Failed, std.Malformed, std.sys.IoError } {
     let starlark_files: Vec<str> = []
-    let buck2_files: Vec<str> = []
+    let weld_files: Vec<str> = []
     let section = ""
     for arg in args {
-        if arg == "--starlark" || arg == "--buck2" {
+        if arg == "--starlark" || arg == "--weld" {
             section = arg.clone()
         } else if section == "--starlark" {
             starlark_files.push(arg.clone())
-        } else if section == "--buck2" {
-            buck2_files.push(arg.clone())
+        } else if section == "--weld" {
+            weld_files.push(arg.clone())
         } else {
             fail Failed { message: "unexpected starlark_purity argument: $arg" }
         }
     }
-    if starlark_files.is_empty() || buck2_files.is_empty() {
-        fail Failed { message: "starlark_purity requires non-empty --starlark and --buck2 file lists" }
+    if starlark_files.is_empty() || weld_files.is_empty() {
+        fail Failed { message: "starlark_purity requires non-empty --starlark and --weld file lists" }
     }
     let problems: Vec<str> = []
     for path in expand_bzl_paths(starlark_files)? {
@@ -151,15 +151,15 @@ priv fn check_starlark_purity(args: Vec<str>) needs { std.sys.Fs } fails { Faile
             problems.push("$path: $problem")
         }
     }
-    for path in expand_bzl_paths(buck2_files)? {
-        for problem in check_buck2_source(std.sys.Fs.read_text(path)?) {
+    for path in expand_bzl_paths(weld_files)? {
+        for problem in check_weld_source(std.sys.Fs.read_text(path)?) {
             problems.push("$path: $problem")
         }
     }
     if !problems.is_empty() { fail Failed { message: std.text.join(problems, "\n") } }
 }
 
-/// Expands directory arguments (such as Buck2 `filegroup` outputs) to sorted `.bzl` files.
+/// Expands directory arguments (such as `filegroup` outputs) to sorted `.bzl` files.
 priv fn expand_bzl_paths(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Failed, std.sys.IoError } {
     let files: Vec<str> = []
     for path in paths {
@@ -228,7 +228,7 @@ pub fn check_starlark_source(source: str) -> Vec<str> {
         let prev_is_def = i > 0 && tokens[i - 1].kind is .Ident && tokens[i - 1].text == "def"
         let next_is_eq = i + 1 < tokens.len() && tokens[i + 1].kind is .Eq
         if tok.kind is .FStr {
-            problems.push("line ${tok.line}: Buck2-only f-string")
+            problems.push("line ${tok.line}: adapter-only f-string")
         } else if tok.kind is .LParen {
             nest_depth += 1
             paren_depth += 1
@@ -270,12 +270,12 @@ pub fn check_starlark_source(source: str) -> Vec<str> {
                 in_lambda_params = false
                 in_lambda_default = false
             } else if in_def_params && def_depth == 1 && !in_default {
-                problems.push("line ${tok.line}: Buck2-only parameter type annotation ':'")
+                problems.push("line ${tok.line}: adapter-only parameter type annotation ':'")
             } else if awaiting_def_colon {
                 awaiting_def_colon = false
             }
         } else if tok.kind is .Arrow && awaiting_def_colon {
-            problems.push("line ${tok.line}: Buck2-only return type annotation '->'")
+            problems.push("line ${tok.line}: adapter-only return type annotation '->'")
         } else if tok.kind is .Str && in_load && !load_saw_path {
             load_saw_path = true
             if !tok.text.starts_with(":") && !tok.text.starts_with("//starlark:") {
@@ -348,8 +348,8 @@ priv fn is_local(scopes: [Scope], name: str) -> bool {
     false
 }
 
-/// Checks that a Buck2 adapter `.bzl` file loads at least one symbol from `//starlark:`.
-pub fn check_buck2_source(source: str) -> Vec<str> {
+/// Checks that a Weld adapter `.bzl` file loads at least one symbol from `//starlark:`.
+pub fn check_weld_source(source: str) -> Vec<str> {
     let tokens = tokenize(source)
     let i: u64 = 0
     while i + 2 < tokens.len() {
@@ -364,11 +364,13 @@ pub fn check_buck2_source(source: str) -> Vec<str> {
 
 priv fn is_forbidden_global(name: str) -> bool {
     match name {
-        "DefaultInfo" | "ExternalRunnerTestInfo" | "Label" | "OutputGroupInfo" | "RunInfo" |
-        "actions" | "analysis_test" | "attr" | "attrs" | "cmd_args" | "dedupe" | "depset" |
-        "dynamic_actions" | "enum" | "field" | "glob" | "host_info" | "isinstance" | "json" |
-        "module_extension" | "native" | "package_name" | "platform_common" | "provider" |
-        "provider_field" | "read_config" | "read_root_config" | "record" | "regex" |
+        "ConfigSettingInfo" | "ConstraintSettingInfo" | "ConstraintValueInfo" | "DefaultInfo" |
+        "ExternalRunnerTestInfo" | "Label" | "OutputGroupInfo" | "PlatformInfo" | "RunInfo" |
+        "TestInfo" | "ValidationInfo" | "ValidationSpec" | "actions" | "analysis_test" |
+        "attr" | "attrs" | "cmd_args" | "dedupe" | "depset" | "dynamic_actions" | "enum" |
+        "field" | "glob" | "host_info" | "isinstance" | "json" | "module_extension" |
+        "native" | "package_name" | "platform_common" | "provider" | "provider_field" |
+        "read_config" | "read_root_config" | "record" | "regex" | "repo_name" |
         "repository_rule" | "rule" | "select" | "set" | "soft_error" | "struct" |
         "tag_class" | "transitive_set" | "transition" | "warning" => true
         _ => false

@@ -46,9 +46,9 @@ def _test_toolchain_helpers():
     _assert_eq(resolve_protoc_platform("macos", "aarch64"), "osx-aarch_64", "platform_macos_aarch64")
     _assert_eq(resolve_protoc_platform("osx", "arm64"), "osx-aarch_64", "platform_osx_arm64")
     _assert_eq(resolve_protoc_platform("windows", "x86_64"), "windows-x86_64", "platform_unknown_fallback")
-    _assert_eq(validate_toolchain_target("root//toolchains:proto"), None, "valid_toolchain_label")
     _assert_eq(validate_toolchain_target("@root//toolchains:proto"), None, "valid_at_toolchain_label")
-    for bad in ("//toolchains:proto", "@//toolchains:proto", " //toolchains:proto", "foo bar//a:b", "@@foo//a:b", "a/b//c:d", "root//", ""):
+    _assert_eq(validate_toolchain_target("@//toolchains:proto"), None, "valid_root_toolchain_label")
+    for bad in ("//toolchains:proto", "root//toolchains:proto", " @root//toolchains:proto", "@foo bar//a:b", "@@foo//a:b", "@a/b//c:d", "@root//", "@//", ""):
         _assert_true(validate_toolchain_target(bad) != None, "reject_toolchain_label_{}".format(repr(bad)))
 
 def _test_proto_helpers():

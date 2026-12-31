@@ -1,6 +1,6 @@
 load(":toolchain.bzl", "proto_toolchain_download")
 
-# Default `protoc`, downloaded only when a `proto_library` is built.
+# Default `protoc` archive and toolchain, downloaded only when a `proto_library` is built.
 proto_toolchain_download(name = "protoc")
 
 filegroup(

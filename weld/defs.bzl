@@ -1,4 +1,4 @@
-"""Buck2 rule and provider for checking `.proto` files and sharing them between targets."""
+"""Weld rule and provider for checking `.proto` files and sharing them between targets."""
 
 load(
     "//starlark:proto.bzl",
@@ -11,24 +11,24 @@ load(":toolchain.bzl", "ProtoToolchainInfo", "proto_toolchain_dep")
 # Each value maps import paths to the `.proto` files of one `proto_library`.
 ProtoSources = transitive_set()
 
-def _descriptor_set_path(descriptor_set: Artifact) -> Artifact:
+def _project_descriptor_path(descriptor_set):
     return descriptor_set
 
 # Each value is the `descriptor_set` of one `proto_library`.
-ProtoDescriptorSets = transitive_set(json_projections = {"paths": _descriptor_set_path})
+ProtoDescriptorSets = transitive_set(json_projections = {"paths": _project_descriptor_path})
 
 ProtoInfo = provider(
     doc = "The `.proto` files of a target, keyed by the path that `import` statements use, and their compiled descriptors.",
     fields = {
         # `FileDescriptorSet` for `direct_sources` only, with comments and all options. Empty when there are no sources.
-        "descriptor_set": provider_field(Artifact),
-        "direct_sources": provider_field(dict[str, Artifact]),
-        "transitive_descriptor_sets": provider_field(ProtoDescriptorSets),
-        "transitive_sources": provider_field(ProtoSources),
+        "descriptor_set": provider_field(doc = "`FileDescriptorSet` for `direct_sources` only."),
+        "direct_sources": provider_field(doc = "Dict from import path to source artifact."),
+        "transitive_descriptor_sets": provider_field(doc = "`ProtoDescriptorSets` transitive set."),
+        "transitive_sources": provider_field(doc = "`ProtoSources` transitive set."),
     },
 )
 
-def _proto_library_impl(ctx: AnalysisContext) -> list[Provider]:
+def _proto_library_impl(ctx):
     direct_sources, error = collect_direct_sources(ctx.label.package, ctx.attrs.srcs)
     if error:
         fail("{}: {}".format(ctx.label.raw_target(), error))
@@ -53,12 +53,12 @@ def _proto_library_impl(ctx: AnalysisContext) -> list[Provider]:
         ),
     ]
 
-def proto_library_attrs() -> dict[str, Attr]:
+def proto_library_attrs():
     """Returns the attributes that `compile_proto_command` reads from its rule."""
     return {
         "deps": attrs.list(attrs.dep(providers = [ProtoInfo]), default = [], doc = "`proto_library` targets that `srcs` import directly."),
         "srcs": attrs.named_set(attrs.source(), default = [], doc = "A list, imported as `<package>/<file>`, or a dict from exact import path to file."),
-        "_compile_proto": attrs.exec_dep(providers = [RunInfo], default = "//tools:compile_proto"),
+        "_compile_proto": attrs.exec_dep(providers = [RunInfo], default = "@rules_proto//tools:compile_proto"),
         "_proto_toolchain": proto_toolchain_dep(),
     }
 
@@ -68,16 +68,13 @@ proto_library = rule(
     attrs = proto_library_attrs(),
 )
 
-def collect_direct_sources(package: str, srcs: list[Artifact] | dict[str, Artifact]) -> (dict[str, Artifact], str | None):
+def collect_direct_sources(package, srcs):
     """Returns `srcs` keyed by import path, and an error if two of them have the same one."""
     if type(srcs) == "dict":
         return _collect_direct_sources(package, srcs)
     return _collect_direct_sources(package, [(src.short_path, src) for src in srcs])
 
-def _dep_label(label: Label) -> str:
-    return str(label.raw_target()) + "".join(["[{}]".format(sub) for sub in label.sub_target or []])
-
-def compile_proto_command(ctx: AnalysisContext, direct_sources: dict[str, Artifact], output: OutputArtifact | str) -> cmd_args:
+def compile_proto_command(ctx, direct_sources, output):
     """Returns the command that checks `direct_sources` against `deps` and writes their descriptor set to `output`."""
     dep_descriptor_sets = ctx.actions.tset(
         ProtoDescriptorSets,
@@ -102,3 +99,8 @@ def compile_proto_command(ctx: AnalysisContext, direct_sources: dict[str, Artifa
         output,
         ctx.attrs._proto_toolchain[ProtoToolchainInfo].protoc,
     ))
+
+def _dep_label(label):
+    if label.sub_target:
+        return "{}[{}]".format(label.raw_target(), label.sub_target)
+    return label.raw_target()

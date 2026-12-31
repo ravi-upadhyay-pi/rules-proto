@@ -1,5 +1,5 @@
-load("@rules_blood//buck2:defs.bzl", "blood_binary", "blood_lint", "blood_test")
-load("//buck2:defs.bzl", "proto_library")
+load("@rules_blood//weld:defs.bzl", "blood_binary", "blood_lint", "blood_test")
+load("//weld:defs.bzl", "proto_library")
 load(":starlark_core_test.bzl", "check_starlark_core")
 load(
     ":test_rules.bzl",
@@ -75,7 +75,7 @@ proto_sources_test(
 
 proto_sources_test(
     name = "dict_srcs_keep_exact_import_path_test",
-    expected = {"example/v1/archived.proto": "archive/base.proto"},
+    expected = {"example/v1/archived.proto": "base.proto"},
     target = ":archived",
 )
 
@@ -180,7 +180,7 @@ compile_test(
 compile_test(
     name = "compile_unused_dep_fails_test",
     srcs = ["right.proto"],
-    expected_error = "unused dep rules_proto//tests:left: none of [tests/left.proto] are imported",
+    expected_error = "unused dep //tests:left: none of [tests/left.proto] are imported",
     deps = [
         ":base",
         ":left",
@@ -260,7 +260,7 @@ compile_test(
 compile_test(
     name = "compile_unused_subtarget_dep_fails_test",
     srcs = ["right.proto"],
-    expected_error = "unused dep rules_proto//tests:proto_bundle[left]: none of [tests/left.proto] are imported",
+    expected_error = "unused dep //tests:proto_bundle[left]: none of [tests/left.proto] are imported",
     deps = [
         ":proto_bundle[base]",
         ":proto_bundle[left]",
@@ -270,7 +270,6 @@ compile_test(
 export_file(
     name = "base_copy",
     src = "base.proto",
-    out = "base.proto",
 )
 
 direct_sources_error_test(
@@ -318,6 +317,6 @@ blood_lint(
 
 starlark_purity_test(
     name = "starlark_purity_test",
-    buck2_rules = "//buck2:rules",
     starlark_rules = "//starlark:rules",
+    weld_rules = "//weld:rules",
 )

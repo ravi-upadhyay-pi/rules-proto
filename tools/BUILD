@@ -1,4 +1,4 @@
-load("@rules_blood//buck2:defs.bzl", "blood_binary", "blood_library", "blood_lint", "blood_test")
+load("@rules_blood//weld:defs.bzl", "blood_binary", "blood_library", "blood_lint", "blood_test")
 
 _CAPS = [
     "Env",
@@ -11,7 +11,7 @@ blood_library(
     name = "descriptor",
     package_name = "descriptor",
     srcs = ["descriptor.blood"],
-    visibility = ["//tests:"],
+    visibility = ["//tests:all"],
 )
 
 blood_lint(

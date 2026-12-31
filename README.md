@@ -1,30 +1,26 @@
 # rules-proto
 
-Buck2 rules for checking `.proto` files and sharing them between targets, whichever language or code generator uses them.
+Weld rules for checking `.proto` files and sharing them between targets, whichever language or code generator uses them.
 
 ## Setup
 
-Add this repository and [`rules-blood`](https://github.com/ravi-upadhyay-pi/rules-blood), which builds its helper program, as external cells in your root `.buckconfig`:
+Add this repository and [`rules-blood`](https://github.com/ravi-upadhyay-pi/rules-blood), which builds its helper program, as dependencies in your root `WELD`:
 
-```ini
-[cells]
-rules_blood = rules_blood
-rules_proto = rules_proto
+```python
+git_dep(
+    name = "rules_blood",
+    url = "https://github.com/ravi-upadhyay-pi/rules-blood.git",
+    rev = "<commit>",
+)
 
-[external_cells]
-rules_blood = git
-rules_proto = git
-
-[external_cell_rules_blood]
-git_origin = https://github.com/ravi-upadhyay-pi/rules-blood.git
-commit_hash = <commit>
-
-[external_cell_rules_proto]
-git_origin = https://github.com/ravi-upadhyay-pi/rules-proto.git
-commit_hash = <commit>
+git_dep(
+    name = "rules_proto",
+    url = "https://github.com/ravi-upadhyay-pi/rules-proto.git",
+    rev = "<commit>",
+)
 ```
 
-For `rules_blood`, use the commit in this repository's `.buckconfig`, or a newer one.
+For `rules_blood`, use the commit in this repository's `WELD`, or a newer one.
 
 Building the first `proto_library` downloads two tools for Linux (x86-64, arm64) or macOS (arm64):
 
@@ -33,11 +29,11 @@ Building the first `proto_library` downloads two tools for Linux (x86-64, arm64)
 
 Clang 16 or newer is the only tool you need to install. Blood uses it to link that program. The [`rules-blood` README](https://github.com/ravi-upadhyay-pi/rules-blood#what-you-need-installed) explains how to choose a specific Clang or a different Blood compiler; both settings apply here too.
 
-To use a different `protoc`, declare a toolchain and name it in your root `.buckconfig`:
+To use a different `protoc`, declare a toolchain and name it in your root `WELD`:
 
 ```starlark
-# toolchains/BUCK, in a project whose root cell is named `root`
-load("@rules_proto//buck2:toolchain.bzl", "proto_toolchain")
+# toolchains/BUILD, in a project whose repo is named `root`
+load("@rules_proto//weld:toolchain.bzl", "proto_toolchain")
 
 proto_toolchain(
     name = "proto",
@@ -47,18 +43,24 @@ proto_toolchain(
 )
 ```
 
-```ini
-[proto]
-toolchain = root//toolchains:proto
+```python
+repo(
+    name = "root",
+    config = {
+        "proto": {
+            "toolchain": "@root//toolchains:proto",
+        },
+    },
+)
 ```
 
-The label must start with a cell name. Without one, as in `//toolchains:proto`, the build stops with an error.
+The label must start with a repository prefix. Without one, as in `//toolchains:proto`, the build stops with an error.
 
 ## `proto_library`
 
 ```starlark
-# api/BUCK
-load("@rules_proto//buck2:defs.bzl", "proto_library")
+# api/BUILD
+load("@rules_proto//weld:defs.bzl", "proto_library")
 
 proto_library(
     name = "user_proto",
@@ -109,7 +111,7 @@ Rules that read `.proto` files, such as code generators, get them from the `Prot
 | `transitive_sources` | Transitive set of those dicts, for the target and all its `deps`. Multiple targets may provide the same import path with identical contents, so generators should deduplicate/merge entries. |
 
 ```starlark
-load("@rules_proto//buck2:defs.bzl", "ProtoInfo")
+load("@rules_proto//weld:defs.bzl", "ProtoInfo")
 
 def _generate_impl(ctx):
     for sources in ctx.attrs.proto[ProtoInfo].transitive_sources.traverse():
@@ -120,12 +122,12 @@ def _generate_impl(ctx):
 ## Layout
 
 - `starlark/` — build-system-agnostic pure Starlark helpers (toolchain pins, download URLs, import-path mapping, and `compile_proto` request/arg builders).
-- `buck2/` — thin Buck2 adapter exposing `proto_library`, `ProtoInfo`, `proto_toolchain`, and the default `//buck2:protoc` download.
+- `weld/` — thin Weld adapter exposing `proto_library`, `ProtoInfo`, `proto_toolchain`, `proto_toolchain_download`, and the default `//weld:protoc` archive/toolchain.
 - `tools/` — Blood helper that invokes `protoc` and validates imports, `deps`, and descriptor conflicts.
 
 ## Development
 
 ```sh
-buck2 build //...
-buck2 test //...
+weld build //...
+weld test //...
 ```

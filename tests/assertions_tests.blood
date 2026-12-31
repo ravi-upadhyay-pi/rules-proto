@@ -21,7 +21,7 @@ def my_fn(rule, y = {"rule": "native"}):
 }
 
 test "checkStarlarkSource_forbiddenGlobals_reportsLines" {
-    // Arrange: a pure Starlark file calling Buck2/Bazel globals including newly banned builtins.
+    // Arrange: a pure Starlark file calling build-system globals including newly banned builtins.
     let source = """
 x = provider(fields = {})
 y = isinstance(x, dict)
@@ -42,7 +42,7 @@ w = transition(impl = x)
 }
 
 test "checkStarlarkSource_externalLoad_reportsPath" {
-    // Arrange: a load targeting a Buck2 prelude file.
+    // Arrange: a load targeting a build prelude file.
     let source = """
 load("@prelude//:paths.bzl", "paths")
 """
@@ -55,7 +55,7 @@ load("@prelude//:paths.bzl", "paths")
 }
 
 test "checkStarlarkSource_typeAnnotations_reportsBoth" {
-    // Arrange: a Buck2-style function signature with parameter and return annotations.
+    // Arrange: a typed function signature with parameter and return annotations.
     let source = """
 def f(x: str) -> str:
     return x
@@ -66,13 +66,13 @@ def f(x: str) -> str:
 
     // Assert: both annotation kinds are reported.
     assert problems == [
-        "line 1: Buck2-only parameter type annotation ':'",
-        "line 1: Buck2-only return type annotation '->'",
+        "line 1: adapter-only parameter type annotation ':'",
+        "line 1: adapter-only return type annotation '->'",
     ]
 }
 
 test "checkStarlarkSource_fString_reportsViolation" {
-    // Arrange: a Starlark snippet using a Buck2-only f-string.
+    // Arrange: a Starlark snippet using an adapter-only f-string.
     let source = """
 x = f"hello {name}"
 """
@@ -81,7 +81,7 @@ x = f"hello {name}"
     let problems = check_starlark_source(source)
 
     // Assert: the f-string is rejected.
-    assert problems == ["line 1: Buck2-only f-string"]
+    assert problems == ["line 1: adapter-only f-string"]
 }
 
 test "checkStarlarkSource_tripleQuoteEndingWithQuote_lexesCleanly" {
@@ -175,32 +175,32 @@ b = fr'hi {x}'
 
     // Assert: both raw f-strings are rejected.
     assert problems == [
-        "line 1: Buck2-only f-string",
-        "line 2: Buck2-only f-string",
+        "line 1: adapter-only f-string",
+        "line 2: adapter-only f-string",
     ]
 }
 
-test "checkBuck2Source_rawStarlarkLoad_returnsEmpty" {
-    // Arrange: a Buck2 adapter loading from //starlark via a raw string.
+test "checkWeldSource_rawStarlarkLoad_returnsEmpty" {
+    // Arrange: a Weld adapter loading from //starlark via a raw string.
     let source = """
 load(r"//starlark:proto.bzl", "compile_proto_args")
 """
 
-    // Act: check the Buck2 adapter source.
-    let problems = check_buck2_source(source)
+    // Act: check the Weld adapter source.
+    let problems = check_weld_source(source)
 
     // Assert: raw-string load from //starlark satisfies the layering rule.
     assert problems.is_empty()
 }
 
-test "checkBuck2Source_missingStarlarkLoad_reportsError" {
-    // Arrange: a Buck2 adapter that only loads a sibling file.
+test "checkWeldSource_missingStarlarkLoad_reportsError" {
+    // Arrange: a Weld adapter that only loads a sibling file.
     let source = """
 load(":toolchain.bzl", "ProtoToolchainInfo")
 """
 
-    // Act: check the Buck2 adapter source.
-    let problems = check_buck2_source(source)
+    // Act: check the Weld adapter source.
+    let problems = check_weld_source(source)
 
     // Assert: missing //starlark dependency is reported.
     assert problems == ["expected at least one load() from //starlark:"]

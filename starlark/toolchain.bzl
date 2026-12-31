@@ -57,13 +57,13 @@ def resolve_protoc_releases(version):
     return releases
 
 def validate_toolchain_target(label):
-    """Returns an error string when `label` omits a valid cell prefix or target after `//`, else `None`."""
+    """Returns an error string when `label` omits a valid `@repo//` (or `@//`) prefix or target after `//`, else `None`."""
     sep = label.find("//")
-    cell = label[:sep] if sep >= 0 else ""
-    if cell.startswith("@"):
-        cell = cell[1:]
-    if sep < 0 or cell == "" or "@" in cell or "/" in cell or _has_whitespace(cell) or label[sep + 2:] == "":
-        return "`[proto] toolchain` must start with a cell name, as in `root//toolchains:proto`, but it is `{}`".format(label)
+    if not label.startswith("@") or sep < 1:
+        return "`config[\"proto\"][\"toolchain\"]` must start with a repository prefix, as in `@root//toolchains:proto` or `@//toolchains:proto`, but it is `{}`".format(label)
+    repo = label[1:sep]
+    if "@" in repo or "/" in repo or _has_whitespace(repo) or label[sep + 2:] == "":
+        return "`config[\"proto\"][\"toolchain\"]` must start with a repository prefix, as in `@root//toolchains:proto` or `@//toolchains:proto`, but it is `{}`".format(label)
     return None
 
 def _has_whitespace(text):
