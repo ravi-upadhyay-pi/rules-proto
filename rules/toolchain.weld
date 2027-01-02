@@ -1,0 +1,44 @@
+// The `protoc` compiler used by `proto_library`, downloaded from its official release by default.
+
+const DEFAULT_PROTOC_VERSION = "31.1"
+const DEFAULT_PROTOC_REPO = "protocolbuffers/protobuf"
+const PROTOC_RELPATH = "bin/protoc"
+
+const PROTOC_SHA256_LINUX_ARM64 = "6c554de11cea04c56ebf8e45b54434019b1cd85223d4bbd25c282425e306ecc2"
+const PROTOC_SHA256_LINUX_X86_64 = "96553041f1a91ea0efee963cb16f462f5985b4d65365f3907414c360044d8065"
+const PROTOC_SHA256_MACOS_ARM64 = "4aeea0a34b0992847b03a8489a8dbedf3746de01109b74cc2ce9b6888a901ed9"
+
+struct ProtoToolchainInfo {
+    protoc: Artifact
+    version: str
+}
+
+fn protoc_archive_name(version: str, platform: str) -> str {
+    return "protoc-$version-$platform.zip"
+}
+
+fn protoc_download_url(version: str, platform: str) -> str {
+    return "https://github.com/$DEFAULT_PROTOC_REPO/releases/download/v$version/${protoc_archive_name(version, platform)}"
+}
+
+fn protoc_sha256(version: str, platform: str) -> str {
+    if version != DEFAULT_PROTOC_VERSION {
+        fail("Unsupported protoc version '$version'; known versions: $DEFAULT_PROTOC_VERSION")
+    }
+    return match platform {
+        "linux-aarch_64" => PROTOC_SHA256_LINUX_ARM64
+        "linux-x86_64" => PROTOC_SHA256_LINUX_X86_64
+        "osx-aarch_64" => PROTOC_SHA256_MACOS_ARM64
+        _ => fail("Unsupported protoc platform '$platform'")
+    }
+}
+
+// Provides a self-contained `protoc` executable to `proto_library`.
+rule proto_toolchain(protoc: File, version: str = DEFAULT_PROTOC_VERSION) {
+    // `protoc` silently falls back to `.proto` files installed next to it, which would hide missing `deps`.
+    let exe = ctx.actions.copy(src: protoc, out: "protoc", executable: true)
+    return [
+        DefaultInfo { outputs: [exe] },
+        ProtoToolchainInfo { protoc: exe, version: version },
+    ]
+}

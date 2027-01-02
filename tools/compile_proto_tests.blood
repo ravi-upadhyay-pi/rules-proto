@@ -443,6 +443,74 @@ test "protocInputPath_flagOrArgfilePrefix_prependsDotSlash" {
     assert at_file == "./@a.proto"
 }
 
+test "validateImportPath_invalidPaths_returnsReason" {
+    // Arrange: empty, absolute, trailing-slash, backslash, empty-segment, dot, and parent-segment paths.
+    let bad_paths = ["", "/abs.proto", "dir/", "../x.proto", "a//b.proto", "./a.proto", "a/./b.proto", "a\\b.proto"]
+    let rejected: u64 = 0
+
+    // Act: validate each path.
+    for path in bad_paths {
+        if descriptor.validate_import_path(path).is_some() { rejected += 1 }
+    }
+
+    // Assert: every invalid path is rejected while a normal path passes.
+    assert rejected == bad_paths.len()
+    assert descriptor.validate_import_path("api/v1/user.proto").is_none()
+}
+
+test "resolveImportPath_sourceAndGenerated_returnsImportPath" {
+    // Arrange: a repo-relative source file and a target-relative generated file.
+    let source = descriptor.ProtoFile { short_path: "tests/base.proto", file: "tests/base.proto" }
+    let generated = descriptor.ProtoFile { short_path: "gen.proto", file: "weld-out/gen/cfg/repo/1/tests/gen/gen.proto" }
+
+    // Act: resolve both import paths.
+    let source_path = descriptor.resolve_import_path("tests", source)
+    let generated_path = descriptor.resolve_import_path("tests", generated)
+
+    // Assert: source keeps its repo-relative path and generated prepends the package.
+    assert source_path == "tests/base.proto"
+    assert generated_path == "tests/gen.proto"
+}
+
+test "collectSourceSet_duplicateImportPath_fails" {
+    // Arrange: two list entries resolving to the same import path.
+    let source_set = descriptor.ProtoSourceSet {
+        package: "tests",
+        srcs: [
+            descriptor.ProtoFile { short_path: "tests/base.proto", file: "tests/base.proto" },
+            descriptor.ProtoFile { short_path: "tests/base.proto", file: "tests/base.proto" },
+        ],
+        named_srcs: Map.new(),
+        named_dir: .None,
+    }
+
+    // Act: collect the source set.
+    let result = try descriptor.collect_source_set(source_set)
+
+    // Assert: the duplicate error names the import path.
+    assert reason_of(result.err()) == "two files in `srcs` have the import path `tests/base.proto`"
+}
+
+test "collectSourceSet_namedDir_readsFromStagedTree" {
+    // Arrange: a named source backed by a staged `named_sources` directory.
+    let named_srcs: Map<str, str> = Map.new()
+    named_srcs.insert("google/protobuf/any.proto", "weld-out/gen/cfg/repo/1/pkg/archive/src/google/protobuf/any.proto")
+    let source_set = descriptor.ProtoSourceSet {
+        package: "pkg",
+        srcs: [],
+        named_srcs,
+        named_dir: .Some("weld-out/gen/cfg/repo/1/pkg/any/named_sources"),
+    }
+
+    // Act: collect the source set.
+    let resolved = descriptor.collect_source_set(source_set)?
+
+    // Assert: the entry reads from the staged `named_sources` tree at its import path.
+    assert resolved.len() == 1
+    assert resolved[0].import_path == "google/protobuf/any.proto"
+    assert resolved[0].file == "weld-out/gen/cfg/repo/1/pkg/any/named_sources/google/protobuf/any.proto"
+}
+
 priv fn reason_of(error: Option<descriptor.MalformedDescriptor>) -> str {
     if error is .Some(malformed) { malformed.reason.clone() } else { "" }
 }

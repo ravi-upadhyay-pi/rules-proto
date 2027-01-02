@@ -1,4 +1,4 @@
-/// Pure decoder for serialized protobuf `FileDescriptorSet` messages.
+/// Pure decoder for serialized protobuf `FileDescriptorSet` messages and source-set helpers.
 namespace descriptor
 
 /// One compiled `.proto` file.
@@ -7,6 +7,28 @@ pub struct FileDescriptor {
     pub imports: Vec<str>
     /// Serialized `FileDescriptorProto`.
     pub bytes: Vec<u8>
+}
+
+/// A list-form `.proto` input paired with its Weld `short_path`.
+@derive(std.Json)
+pub struct ProtoFile {
+    pub short_path: str
+    pub file: str
+}
+
+/// One target's `.proto` inputs, matching `rules/defs.weld` `ProtoSourceSet`.
+@derive(std.Json)
+pub struct ProtoSourceSet {
+    pub package: str
+    pub srcs: Vec<ProtoFile>
+    pub named_srcs: Map<str, str>
+    pub named_dir: Option<str>
+}
+
+/// A validated import path paired with the staged file path to read.
+pub struct ResolvedSource {
+    pub import_path: str
+    pub file: str
 }
 
 /// A string or message field, as a byte range of its message.
@@ -37,6 +59,75 @@ const WIRE_VARINT: u64 = 0
 const WIRE_FIXED64: u64 = 1
 const WIRE_LENGTH_DELIMITED: u64 = 2
 const WIRE_FIXED32: u64 = 5
+
+/// Validates a `.proto` import path and returns an error message when invalid.
+pub fn validate_import_path(import_path: str) -> Option<str> {
+    if import_path.is_empty() {
+        return .Some("invalid import path ``: must not be empty")
+    }
+    if import_path.starts_with("/") || import_path.ends_with("/") {
+        return .Some("invalid import path `$import_path`: must not start or end with `/`")
+    }
+    if import_path.contains("\\") {
+        return .Some("invalid import path `$import_path`: must not contain `\\`")
+    }
+    for segment in import_path.split("/") {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return .Some("invalid import path `$import_path`: contains invalid segment `$segment`")
+        }
+    }
+    .None
+}
+
+/// Computes the `.proto` import path for a list-form `srcs` entry.
+///
+/// Weld's `short_path` is repo-relative for source files and target-relative for generated files.
+pub fn resolve_import_path(package: str, entry: ProtoFile) -> str {
+    if !entry.file.starts_with("weld-out/gen/") || package.is_empty() {
+        return entry.short_path.clone()
+    }
+    let pkg = std.text.trim_matches(package, "/")
+    let rel = strip_leading_slashes(entry.short_path)
+    if pkg.is_empty() { rel.clone() } else if rel.is_empty() { pkg.clone() } else { "$pkg/$rel" }
+}
+
+priv fn strip_leading_slashes(path: str) -> str {
+    let start: u64 = 0
+    while start < path.len() && path.byte(start) == '/' { start += 1 }
+    path[start..path.len()].clone()
+}
+
+/// Resolves and validates all entries of one `ProtoSourceSet`, rejecting invalid or duplicate import paths.
+pub fn collect_source_set(source_set: ProtoSourceSet) -> Vec<ResolvedSource> fails { MalformedDescriptor } {
+    let resolved: Vec<ResolvedSource> = []
+    let seen: Set<str> = Set.new()
+    for entry in source_set.srcs {
+        let import_path = resolve_import_path(source_set.package, entry)
+        if validate_import_path(import_path) is .Some(reason) {
+            fail MalformedDescriptor { reason }
+        }
+        if !seen.insert(import_path.clone()) {
+            fail MalformedDescriptor { reason: "two files in `srcs` have the import path `$import_path`" }
+        }
+        resolved.push(ResolvedSource { import_path, file: entry.file.clone() })
+    }
+    let named_keys = source_set.named_srcs.keys()
+    named_keys.sort()
+    for import_path in named_keys {
+        if validate_import_path(import_path) is .Some(reason) {
+            fail MalformedDescriptor { reason }
+        }
+        if !seen.insert(import_path.clone()) {
+            fail MalformedDescriptor { reason: "two files in `srcs` have the import path `$import_path`" }
+        }
+        let file = match source_set.named_dir {
+            .Some(dir) => std.path.join(dir, import_path)
+            .None => source_set.named_srcs.lookup(import_path) ?? ""
+        }
+        resolved.push(ResolvedSource { import_path: import_path.clone(), file })
+    }
+    resolved
+}
 
 /// Reads the files of a serialized `FileDescriptorSet`.
 pub fn parse_descriptor_set(message: [u8]) -> Vec<FileDescriptor> fails { MalformedDescriptor } {

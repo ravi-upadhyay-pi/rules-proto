@@ -1,7 +1,0 @@
-repo(name = "rules_proto")
-
-git_dep(
-    name = "rules_blood",
-    url = "https://github.com/ravi-upadhyay-pi/rules-blood.git",
-    rev = "660ae0525349c9dd839dec89458a035e92839c7a",
-)

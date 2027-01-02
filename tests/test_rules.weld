@@ -1,0 +1,138 @@
+// Test rules for `proto_library` providers, compilation checks, and descriptor sets.
+load("//rules:defs.weld", proto)
+
+test_rule proto_sources_test(
+    target: Dep,
+    expected: Map<str, str>,
+    transitive: bool = false,
+    assertions: ExecDep = "//tests:assertions",
+) {
+    let sets = if transitive {
+        target.ProtoInfo.transitive_sources
+    } else {
+        [target.ProtoInfo.direct_sources]
+    }
+    let expected_json = ctx.actions.write_json(out: "expected.json", content: expected)
+    let actual_json = ctx.actions.write_json(out: "actual.json", content: sets)
+    return [
+        TestInfo {
+            name: ctx.name,
+            command: [assertions.RunInfo.args, "sources_equal", expected_json, actual_json],
+        },
+    ]
+}
+
+test_rule descriptor_set_test(
+    target: Dep,
+    assertions: ExecDep = "//tests:assertions",
+) {
+    let descriptor_set = target.ProtoInfo.descriptor_set
+    return [
+        TestInfo {
+            name: ctx.name,
+            command: [assertions.RunInfo.args, "not_empty", descriptor_set],
+            hidden: [descriptor_set],
+        },
+    ]
+}
+
+test_rule empty_descriptor_set_test(
+    target: Dep,
+    assertions: ExecDep = "//tests:assertions",
+) {
+    let descriptor_set = target.ProtoInfo.descriptor_set
+    return [
+        TestInfo {
+            name: ctx.name,
+            command: [assertions.RunInfo.args, "empty", descriptor_set],
+            hidden: [descriptor_set],
+        },
+    ]
+}
+
+test_rule descriptor_files_test(
+    target: Dep,
+    expected: Vec<str>,
+    assertions: ExecDep = "//tests:assertions",
+) {
+    let descriptor_set = target.ProtoInfo.descriptor_set
+    return [
+        TestInfo {
+            name: ctx.name,
+            command: [assertions.RunInfo.args, "descriptor_files", descriptor_set] + expected,
+            hidden: [descriptor_set],
+        },
+    ]
+}
+
+test_rule transitive_descriptor_sets_test(
+    target: Dep,
+    expected: Vec<str>,
+    assertions: ExecDep = "//tests:assertions",
+) {
+    let expected_json = ctx.actions.write_json(out: "expected.json", content: expected)
+    let actual_json = ctx.actions.write_json(
+        out: "actual.json",
+        content: [descriptor_set.short_path for descriptor_set in target.ProtoInfo.transitive_descriptor_sets],
+    )
+    return [
+        TestInfo {
+            name: ctx.name,
+            command: [assertions.RunInfo.args, "descriptor_sets_equal", expected_json, actual_json],
+        },
+    ]
+}
+
+test_rule compile_test(
+    expected_error: str = "",
+    srcs: Vec<File> = [],
+    named_srcs: Map<str, File> = {},
+    deps: Vec<Dep> = [],
+    protoc: ExecDep = read_config("proto", "toolchain", "@rules_proto//rules:protoc"),
+    compile_proto: ExecDep = "@rules_proto//tools:compile_proto",
+    assertions: ExecDep = "//tests:assertions",
+) {
+    let direct = proto.make_source_set(ctx, srcs, named_srcs)
+    let dep_descriptor_sets = tset(children: [dep.ProtoInfo.transitive_descriptor_sets for dep in deps])
+    let request = proto.write_compile_request(ctx, direct, deps, dep_descriptor_sets)
+    let cmd = [
+        assertions.RunInfo.args,
+        "compile",
+        expected_error,
+        compile_proto.RunInfo.args,
+        request,
+        "{output}",
+        protoc.ProtoToolchainInfo.protoc,
+    ]
+    let hidden = [request, protoc.ProtoToolchainInfo.protoc] + dep_descriptor_sets + proto.source_inputs(direct)
+    return [
+        TestInfo {
+            name: ctx.name,
+            command: cmd,
+            hidden: hidden,
+        },
+    ]
+}
+
+// Stands in for a downloaded archive: one directory with a subtarget per file.
+rule archive(src: File, entry: str) {
+    let dir = ctx.actions.copied_dir(out: "archive", entries: { entry: src })
+    return [
+        DefaultInfo {
+            outputs: [dir],
+            sub_targets: { entry: [dir.project(entry)] },
+        },
+    ]
+}
+
+// Exposes multiple `ProtoInfo` providers as subtargets on one rule.
+rule proto_subtargets(base: Dep, left: Dep) {
+    return [
+        DefaultInfo {
+            sub_targets: {
+                "base": [base.ProtoInfo.descriptor_set, base.ProtoInfo],
+                "left": [left.ProtoInfo.descriptor_set, left.ProtoInfo],
+            },
+        },
+    ]
+}
