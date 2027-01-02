@@ -1,12 +1,12 @@
-/// Checks Buck2 tests run as commands and verifies `starlark/` purity.
+/// Checks Weld tests run as commands.
 ///
 /// Usage:
-///   assertions equal <expected file> <actual file>
 ///   assertions not_empty <file>
 ///   assertions empty <file>
 ///   assertions descriptor_files <file> <expected import paths...>
+///   assertions descriptor_sets_equal <expected.json> <actual.json>
+///   assertions sources_equal <expected.json> <actual.json>
 ///   assertions compile <expected error, or empty for success> <command...>
-///   assertions starlark_purity --starlark <files...> --buck2 <files...>
 ///
 /// `compile` replaces the argument `{output}` with a temporary file.
 namespace assertions
@@ -14,36 +14,6 @@ namespace assertions
 const OUTPUT_PLACEHOLDER: str = "{output}"
 
 priv struct Failed { message: str }
-
-@derive(Copy, Eq)
-priv enum TokenKind {
-    Ident
-    Str
-    FStr
-    Colon
-    Arrow
-    Eq
-    Comma
-    LParen
-    RParen
-    OpenNest
-    CloseNest
-    Dot
-    Other
-}
-
-priv struct Token {
-    kind: TokenKind
-    text: str
-    line: u64
-    col: u64
-    line_start: bool
-}
-
-priv struct Scope {
-    min_col: u64
-    names: Set<str>
-}
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -53,6 +23,14 @@ pub fn main() -> u8 {
         } catch {
             Failed { message } => {
                 std.sys.Stdio.eprintln(message)
+                1
+            }
+            descriptor.MalformedDescriptor { reason } => {
+                std.sys.Stdio.eprintln(reason)
+                1
+            }
+            std.json.Bad { .. } => {
+                std.sys.Stdio.eprintln("invalid JSON input")
                 1
             }
             std.Malformed { .. } => {
@@ -67,20 +45,14 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed, std.Malformed, std.sys.IoError } {
-    if args.len() == 3 && args[0] == "equal" { return check_equal(args[1], args[2])? }
+priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed, descriptor.MalformedDescriptor, std.json.Bad, std.Malformed, std.sys.IoError } {
     if args.len() == 2 && args[0] == "not_empty" { return check_not_empty(args[1])? }
     if args.len() == 2 && args[0] == "empty" { return check_empty(args[1])? }
     if args.len() >= 2 && args[0] == "descriptor_files" { return check_descriptor_files(args[1], args.slice(2, args.len()))? }
+    if args.len() == 3 && args[0] == "descriptor_sets_equal" { return check_descriptor_sets_equal(args[1], args[2])? }
+    if args.len() == 3 && args[0] == "sources_equal" { return check_sources_equal(args[1], args[2])? }
     if args.len() > 2 && args[0] == "compile" { return check_compile(args[1], args.slice(2, args.len()))? }
-    if args.len() > 1 && args[0] == "starlark_purity" { return check_starlark_purity(args.slice(1, args.len()))? }
     fail Failed { message: "unknown assertion: ${std.text.join(args, " ")}" }
-}
-
-priv fn check_equal(expected_path: str, actual_path: str) needs { std.sys.Fs } fails { Failed, std.Malformed, std.sys.IoError } {
-    let expected = std.sys.Fs.read_text(expected_path)?
-    let actual = std.sys.Fs.read_text(actual_path)?
-    if expected != actual { fail Failed { message: "expected:\n$expected\nactual:\n$actual" } }
 }
 
 priv fn check_not_empty(path: str) needs { std.sys.Fs } fails { Failed, std.sys.IoError } {
@@ -109,6 +81,66 @@ priv fn check_descriptor_files(path: str, expected: Vec<str>) needs { std.sys.Fs
     }
 }
 
+priv fn check_descriptor_sets_equal(expected_path: str, actual_path: str) needs { std.sys.Fs } fails { Failed, std.json.Bad, std.Malformed, std.sys.IoError } {
+    let expected = std.json.decode<Vec<str>>(std.sys.Fs.read_text(expected_path)?)?
+    let actual_paths = std.json.decode<Vec<str>>(std.sys.Fs.read_text(actual_path)?)?
+    let actual: Vec<str> = []
+    for path in actual_paths {
+        actual.push(std.path.file_name(path) ?? path.clone())
+    }
+    expected.sort()
+    actual.sort()
+    if expected != actual {
+        fail Failed { message: "descriptor sets mismatch: expected [${std.text.join(expected, ", ")}], got [${std.text.join(actual, ", ")}]" }
+    }
+}
+
+priv fn check_sources_equal(expected_path: str, actual_path: str) needs { std.sys.Fs } fails { Failed, descriptor.MalformedDescriptor, std.json.Bad, std.Malformed, std.sys.IoError } {
+    let expected = std.json.decode<Map<str, str>>(std.sys.Fs.read_text(expected_path)?)?
+    let sets = std.json.decode<Vec<descriptor.ProtoSourceSet>>(std.sys.Fs.read_text(actual_path)?)?
+    let actual = collect_actual_sources(sets)?
+    let problems = compare_sources(expected, actual)
+    if !problems.is_empty() {
+        fail Failed { message: std.text.join(problems, "\n") }
+    }
+}
+
+/// Collects deduplicated `import_path -> file` entries from one or more `ProtoSourceSet`s.
+pub fn collect_actual_sources(sets: [descriptor.ProtoSourceSet]) -> Map<str, str> fails { descriptor.MalformedDescriptor } {
+    let actual: Map<str, str> = Map.new()
+    for source_set in sets {
+        for entry in descriptor.collect_source_set(source_set)? {
+            actual.insert(entry.import_path.clone(), entry.file.clone())
+        }
+    }
+    actual
+}
+
+/// Compares expected `import_path -> path_suffix` entries with actual resolved source paths.
+pub fn compare_sources(expected: Map<str, str>, actual: Map<str, str>) -> Vec<str> {
+    let problems: Vec<str> = []
+    let expected_keys = expected.keys()
+    expected_keys.sort()
+    let actual_keys = actual.keys()
+    actual_keys.sort()
+    for key in expected_keys {
+        let want = expected.lookup(key) ?? ""
+        let .Some(got) = actual.lookup(key) else {
+            problems.push("missing source for import path '$key'")
+            continue
+        }
+        if got != want && !got.ends_with("/$want") {
+            problems.push("source mismatch for '$key': expected '$want', got '$got'")
+        }
+    }
+    for key in actual_keys {
+        if !expected.contains(key) {
+            problems.push("unexpected source for import path '$key'")
+        }
+    }
+    problems
+}
+
 priv fn check_compile(expected_error: str, command_line: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed, std.sys.IoError } {
     let temp_dir = std.r#test.TempDir.with_prefix("compile_test")?
     defer std.r#test.TempDir.close_quiet(move temp_dir)
@@ -125,381 +157,4 @@ priv fn check_compile(expected_error: str, command_line: Vec<str>) needs { std.s
     let wrote_output = std.sys.Fs.exists(output)?
     if expected_error.is_empty() && !wrote_output { fail Failed { message: "expected output file $output to exist after success" } }
     if !expected_error.is_empty() && wrote_output { fail Failed { message: "expected no output file $output after failure" } }
-}
-
-priv fn check_starlark_purity(args: Vec<str>) needs { std.sys.Fs } fails { Failed, std.Malformed, std.sys.IoError } {
-    let starlark_files: Vec<str> = []
-    let buck2_files: Vec<str> = []
-    let section = ""
-    for arg in args {
-        if arg == "--starlark" || arg == "--buck2" {
-            section = arg.clone()
-        } else if section == "--starlark" {
-            starlark_files.push(arg.clone())
-        } else if section == "--buck2" {
-            buck2_files.push(arg.clone())
-        } else {
-            fail Failed { message: "unexpected starlark_purity argument: $arg" }
-        }
-    }
-    if starlark_files.is_empty() || buck2_files.is_empty() {
-        fail Failed { message: "starlark_purity requires non-empty --starlark and --buck2 file lists" }
-    }
-    let problems: Vec<str> = []
-    for path in expand_bzl_paths(starlark_files)? {
-        for problem in check_starlark_source(std.sys.Fs.read_text(path)?) {
-            problems.push("$path: $problem")
-        }
-    }
-    for path in expand_bzl_paths(buck2_files)? {
-        for problem in check_buck2_source(std.sys.Fs.read_text(path)?) {
-            problems.push("$path: $problem")
-        }
-    }
-    if !problems.is_empty() { fail Failed { message: std.text.join(problems, "\n") } }
-}
-
-/// Expands directory arguments (such as Buck2 `filegroup` outputs) to sorted `.bzl` files.
-priv fn expand_bzl_paths(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Failed, std.sys.IoError } {
-    let files: Vec<str> = []
-    for path in paths {
-        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
-        if st.kind is .Dir {
-            let entries = std.sys.Fs.list(path)?
-            for entry in entries {
-                if entry.name.ends_with(".bzl") {
-                    files.push(std.path.join(path, entry.name))
-                }
-            }
-        } else {
-            files.push(path.clone())
-        }
-    }
-    if files.is_empty() { fail Failed { message: "starlark_purity found no .bzl files" } }
-    files.sort()
-    files
-}
-
-/// Checks that a pure Starlark file has no build-system globals, external loads, f-strings, or type annotations.
-pub fn check_starlark_source(source: str) -> Vec<str> {
-    let tokens = tokenize(source)
-    let problems: Vec<str> = []
-    let scopes: Vec<Scope> = [Scope { min_col: 0, names: Set.new() }]
-    let pending_assign: Vec<str> = []
-    let lambda_names: Set<str> = Set.new()
-    let nest_depth: u64 = 0
-    let paren_depth: u64 = 0
-    let in_def_params = false
-    let def_depth: u64 = 0
-    let in_default = false
-    let awaiting_def_colon = false
-    let in_load = false
-    let load_saw_path = false
-    let in_for_target = false
-    let for_in_comp = false
-    let lambda_active = false
-    let in_lambda_params = false
-    let in_lambda_default = false
-    let lambda_depth: u64 = 0
-    let i: u64 = 0
-    while i < tokens.len() {
-        let tok = tokens[i]
-        if tok.line_start && nest_depth == 0 {
-            commit_locals(mut scopes, mut pending_assign)
-            while scopes.len() > 1 && tok.col <= scopes[scopes.len() - 1].min_col {
-                let _ = scopes.pop() catch { NotFound => break }
-            }
-        }
-        if lambda_active && !in_lambda_params && (nest_depth < lambda_depth || (nest_depth == lambda_depth && (tok.line_start || tok.kind is .Comma))) {
-            lambda_names.clear()
-            lambda_active = false
-            in_lambda_default = false
-        }
-        if tok.line_start && nest_depth == 0 {
-            if assign_lhs_end(tokens, i) is .Some(eq_idx) {
-                for j in i..eq_idx {
-                    if tokens[j].kind is .Ident { pending_assign.push(tokens[j].text.clone()) }
-                }
-                i = eq_idx + 1
-                continue
-            }
-        }
-        let prev_is_dot = i > 0 && tokens[i - 1].kind is .Dot
-        let prev_is_def = i > 0 && tokens[i - 1].kind is .Ident && tokens[i - 1].text == "def"
-        let next_is_eq = i + 1 < tokens.len() && tokens[i + 1].kind is .Eq
-        if tok.kind is .FStr {
-            problems.push("line ${tok.line}: Buck2-only f-string")
-        } else if tok.kind is .LParen {
-            nest_depth += 1
-            paren_depth += 1
-            if in_def_params { def_depth += 1 }
-            else if i >= 2 && tokens[i - 2].kind is .Ident && tokens[i - 2].text == "def" {
-                scopes.push(Scope { min_col: tokens[i - 2].col, names: Set.new() })
-                in_def_params = true
-                def_depth = 1
-                in_default = false
-            } else if i >= 1 && !(i >= 2 && tokens[i - 2].kind is .Dot) && tokens[i - 1].kind is .Ident && tokens[i - 1].text == "load" {
-                in_load = true
-                load_saw_path = false
-            }
-        } else if tok.kind is .OpenNest {
-            nest_depth += 1
-            if in_def_params { def_depth += 1 }
-        } else if tok.kind is .CloseNest {
-            if nest_depth > 0 { nest_depth -= 1 }
-            if in_def_params && def_depth > 0 { def_depth -= 1 }
-        } else if tok.kind is .RParen {
-            if nest_depth > 0 { nest_depth -= 1 }
-            if paren_depth > 0 { paren_depth -= 1 }
-            if in_def_params && def_depth > 0 {
-                def_depth -= 1
-                if def_depth == 0 {
-                    in_def_params = false
-                    awaiting_def_colon = true
-                }
-            }
-            if in_load { in_load = false }
-        } else if tok.kind is .Comma {
-            if in_def_params && def_depth == 1 { in_default = false }
-            if in_lambda_params && nest_depth == lambda_depth { in_lambda_default = false }
-        } else if tok.kind is .Eq {
-            if in_def_params && def_depth == 1 { in_default = true }
-            if in_lambda_params && nest_depth == lambda_depth { in_lambda_default = true }
-        } else if tok.kind is .Colon {
-            if in_lambda_params {
-                in_lambda_params = false
-                in_lambda_default = false
-            } else if in_def_params && def_depth == 1 && !in_default {
-                problems.push("line ${tok.line}: Buck2-only parameter type annotation ':'")
-            } else if awaiting_def_colon {
-                awaiting_def_colon = false
-            }
-        } else if tok.kind is .Arrow && awaiting_def_colon {
-            problems.push("line ${tok.line}: Buck2-only return type annotation '->'")
-        } else if tok.kind is .Str && in_load && !load_saw_path {
-            load_saw_path = true
-            if !tok.text.starts_with(":") && !tok.text.starts_with("//starlark:") {
-                problems.push("line ${tok.line}: forbidden load path '${tok.text}'")
-            }
-        } else if tok.kind is .Ident {
-            if tok.text == "for" && !prev_is_dot {
-                in_for_target = true
-                for_in_comp = nest_depth > 0
-            } else if tok.text == "in" && in_for_target {
-                in_for_target = false
-                for_in_comp = false
-            } else if tok.text == "lambda" && !prev_is_dot {
-                lambda_names.clear()
-                lambda_active = true
-                in_lambda_params = true
-                in_lambda_default = false
-                lambda_depth = nest_depth
-            } else if in_lambda_params {
-                if !in_lambda_default && nest_depth == lambda_depth {
-                    let _ = lambda_names.insert(tok.text.clone())
-                } else if !prev_is_dot && !is_local(scopes, tok.text) && !lambda_names.contains(tok.text) && is_forbidden_global(tok.text) {
-                    problems.push("line ${tok.line}: forbidden build-system global '${tok.text}'")
-                }
-            } else if in_for_target {
-                if !for_in_comp { add_local(mut scopes, tok.text) }
-            } else if in_def_params && def_depth == 1 && !in_default {
-                add_local(mut scopes, tok.text)
-            } else if !prev_is_dot && !prev_is_def && !(paren_depth > 0 && next_is_eq) && !is_local(scopes, tok.text) && !lambda_names.contains(tok.text) {
-                if is_forbidden_global(tok.text) {
-                    problems.push("line ${tok.line}: forbidden build-system global '${tok.text}'")
-                }
-            }
-        }
-        i += 1
-    }
-    problems
-}
-
-/// Returns the token index of `=` when tokens at `start` form a same-line `Ident (, Ident)* =` assignment LHS.
-priv fn assign_lhs_end(tokens: [Token], start: u64) -> Option<u64> {
-    if !(tokens[start].kind is .Ident) { return .None }
-    let line = tokens[start].line
-    let idx = start + 1
-    while idx < tokens.len() && tokens[idx].line == line {
-        if tokens[idx].kind is .Eq { return .Some(idx) }
-        if !(tokens[idx].kind is .Comma) { return .None }
-        if idx + 1 >= tokens.len() || tokens[idx + 1].line != line || !(tokens[idx + 1].kind is .Ident) { return .None }
-        idx += 2
-    }
-    .None
-}
-
-priv fn add_local(mut scopes: Vec<Scope>, name: str) {
-    let last = scopes.len() - 1
-    let _ = scopes[last].names.insert(name.clone())
-}
-
-priv fn commit_locals(mut scopes: Vec<Scope>, mut pending: Vec<str>) {
-    for name in pending {
-        add_local(mut scopes, name)
-    }
-    pending.clear()
-}
-
-priv fn is_local(scopes: [Scope], name: str) -> bool {
-    for scope in scopes {
-        if scope.names.contains(name) { return true }
-    }
-    false
-}
-
-/// Checks that a Buck2 adapter `.bzl` file loads at least one symbol from `//starlark:`.
-pub fn check_buck2_source(source: str) -> Vec<str> {
-    let tokens = tokenize(source)
-    let i: u64 = 0
-    while i + 2 < tokens.len() {
-        let prev_is_dot = i > 0 && tokens[i - 1].kind is .Dot
-        if !prev_is_dot && tokens[i].kind is .Ident && tokens[i].text == "load" && tokens[i + 1].kind is .LParen && tokens[i + 2].kind is .Str && tokens[i + 2].text.starts_with("//starlark:") {
-            return []
-        }
-        i += 1
-    }
-    ["expected at least one load() from //starlark:"]
-}
-
-priv fn is_forbidden_global(name: str) -> bool {
-    match name {
-        "DefaultInfo" | "ExternalRunnerTestInfo" | "Label" | "OutputGroupInfo" | "RunInfo" |
-        "actions" | "analysis_test" | "attr" | "attrs" | "cmd_args" | "dedupe" | "depset" |
-        "dynamic_actions" | "enum" | "field" | "glob" | "host_info" | "isinstance" | "json" |
-        "module_extension" | "native" | "package_name" | "platform_common" | "provider" |
-        "provider_field" | "read_config" | "read_root_config" | "record" | "regex" |
-        "repository_rule" | "rule" | "select" | "set" | "soft_error" | "struct" |
-        "tag_class" | "transitive_set" | "transition" | "warning" => true
-        _ => false
-    }
-}
-
-priv fn is_quote(ch: u8) -> bool {
-    ch == '"' || ch == '\''
-}
-
-priv fn is_rf_prefix(a: u8, b: u8) -> bool {
-    ((a == 'r' || a == 'R') && (b == 'f' || b == 'F')) || ((a == 'f' || a == 'F') && (b == 'r' || b == 'R'))
-}
-
-priv fn tokenize(source: str) -> Vec<Token> {
-    let tokens: Vec<Token> = []
-    let i: u64 = 0
-    let line: u64 = 1
-    let col: u64 = 0
-    let line_start = true
-    let n = source.len()
-    while i < n {
-        let ch = source.byte(i)
-        if ch == '\n' {
-            line += 1
-            col = 0
-            line_start = true
-            i += 1
-        } else if ch == ' ' || ch == '\t' || ch == '\r' {
-            col += 1
-            i += 1
-        } else if ch == '#' {
-            while i < n && source.byte(i) != '\n' { i += 1 }
-        } else if i + 2 < n && is_rf_prefix(ch, source.byte(i + 1)) && is_quote(source.byte(i + 2)) {
-            tokens.push(Token { kind: .FStr, text: source[i..(i + 2)].clone(), line, col, line_start })
-            line_start = false
-            col += 2
-            i += 2
-        } else if (ch == 'f' || ch == 'F') && i + 1 < n && is_quote(source.byte(i + 1)) {
-            tokens.push(Token { kind: .FStr, text: source[i..(i + 1)].clone(), line, col, line_start })
-            line_start = false
-            col += 1
-            i += 1
-        } else if is_quote(ch) || ((ch == 'r' || ch == 'R') && i + 1 < n && is_quote(source.byte(i + 1))) {
-            let start_line = line
-            let start_col = col
-            let quote_pos = if is_quote(ch) { i } else { i + 1 }
-            let q = source.byte(quote_pos)
-            let triple = quote_pos + 2 < n && source.byte(quote_pos + 1) == q && source.byte(quote_pos + 2) == q
-            let start = if triple { quote_pos + 3 } else { quote_pos + 1 }
-            col += start - i
-            i = start
-            while i < n {
-                let c = source.byte(i)
-                if c == '\n' {
-                    line += 1
-                    col = 0
-                } else {
-                    col += 1
-                }
-                if c == '\\' && i + 1 < n {
-                    if source.byte(i + 1) == '\n' {
-                        line += 1
-                        col = 0
-                    } else {
-                        col += 1
-                    }
-                    i += 2
-                    continue
-                }
-                if c == q && (!triple || (i + 2 < n && source.byte(i + 1) == q && source.byte(i + 2) == q)) {
-                    // For runs of 4+ quotes ending a triple-quoted string, keep leading quotes inside the content.
-                    if triple {
-                        while i + 3 < n && source.byte(i + 3) == q {
-                            col += 1
-                            i += 1
-                        }
-                    }
-                    tokens.push(Token { kind: .Str, text: source[start..i].clone(), line: start_line, col: start_col, line_start })
-                    line_start = false
-                    let close_len: u64 = if triple { 3 } else { 1 }
-                    col += close_len - 1
-                    i += close_len
-                    break
-                }
-                i += 1
-            }
-        } else if is_ident_start(ch) {
-            let start = i
-            let start_col = col
-            while i < n && is_ident_cont(source.byte(i)) {
-                i += 1
-                col += 1
-            }
-            tokens.push(Token { kind: .Ident, text: source[start..i].clone(), line, col: start_col, line_start })
-            line_start = false
-        } else if ch == '-' && i + 1 < n && source.byte(i + 1) == '>' {
-            tokens.push(Token { kind: .Arrow, text: "->", line, col, line_start })
-            line_start = false
-            col += 2
-            i += 2
-        } else if (ch == '=' || ch == '!' || ch == '<' || ch == '>' || ch == '+' || ch == '-' || ch == '*' || ch == '/') && i + 1 < n && source.byte(i + 1) == '=' {
-            tokens.push(Token { kind: .Other, text: source[i..(i + 2)].clone(), line, col, line_start })
-            line_start = false
-            col += 2
-            i += 2
-        } else {
-            let kind = match ch {
-                '=' => TokenKind.Eq
-                ':' => TokenKind.Colon
-                ',' => TokenKind.Comma
-                '(' => TokenKind.LParen
-                ')' => TokenKind.RParen
-                '[' | '{' => TokenKind.OpenNest
-                ']' | '}' => TokenKind.CloseNest
-                '.' => TokenKind.Dot
-                _ => TokenKind.Other
-            }
-            tokens.push(Token { kind, text: "", line, col, line_start })
-            line_start = false
-            col += 1
-            i += 1
-        }
-    }
-    tokens
-}
-
-priv fn is_ident_start(ch: u8) -> bool {
-    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_'
-}
-
-priv fn is_ident_cont(ch: u8) -> bool {
-    is_ident_start(ch) || (ch >= '0' && ch <= '9')
 }

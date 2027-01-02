@@ -3,15 +3,19 @@
 /// Usage: compile_proto <request.json> <output.desc> <protoc command...>
 namespace compile_proto
 
+/// Direct dependency entry in `<request.json>`.
+@derive(std.Json)
+pub struct DepRequest {
+    pub label: str
+    pub sources: descriptor.ProtoSourceSet
+}
+
 /// Contents of `<request.json>`.
 @derive(std.Json)
 pub struct Request {
-    /// Import paths of the files to compile, relative to `proto_path`.
-    pub import_paths: Vec<str>
-    pub proto_path: str
-    /// Import paths that each direct dependency provides, keyed by its label.
-    pub deps: Map<str, Vec<str>>
     pub dep_descriptor_sets: Vec<str>
+    pub deps: Vec<DepRequest>
+    pub sources: descriptor.ProtoSourceSet
 }
 
 /// Compiled files and the path of the `FileDescriptorSet` that holds them.
@@ -59,6 +63,10 @@ pub fn main() -> u8 {
 
 priv fn run(request_path: str, output: str, protoc: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Rejected, descriptor.MalformedDescriptor, std.json.Bad, std.Malformed, std.sys.IoError } {
     let request = std.json.decode<Request>(std.sys.Fs.read_text(request_path)?)?
+    let direct_sources = descriptor.collect_source_set(request.sources) catch {
+        descriptor.MalformedDescriptor { reason } => fail Rejected { problems: [reason] }
+    }
+    let deps_map = collect_dep_import_paths(request.deps)?
     let descriptor_sets: Vec<DescriptorSet> = []
     // Concatenated `FileDescriptorSet` messages form one valid message, so protoc can read all deps from one file.
     let dep_descriptors = std.bytes.Bytes.new()
@@ -69,20 +77,26 @@ priv fn run(request_path: str, output: str, protoc: Vec<str>) -> u8 needs { std.
     }
     // Checked before compiling, because protoc silently uses the first of several files with one import path.
     reject_problems(find_conflicts(descriptor_sets))?
-    if request.import_paths.is_empty() {
+    if direct_sources.is_empty() {
         std.sys.Fs.write(output, [])?
         return 0
     }
     let scratch = open_scratch_dir()?
     defer std.r#test.TempDir.close_quiet(move scratch)
+    let proto_path = std.path.join(scratch.path(), "sources")
+    stage_sources(proto_path, direct_sources)?
     let dep_descriptors_path = std.path.join(scratch.path(), "deps.desc")
     let staged_output = std.path.join(scratch.path(), "compiled.desc")
     std.sys.Fs.write(dep_descriptors_path, std.bytes.Bytes.into_vec(move dep_descriptors))?
-    let exit_code = run_protoc(protoc, request, dep_descriptors_path, staged_output)?
+    let import_paths: Vec<str> = []
+    for source in direct_sources {
+        import_paths.push(source.import_path.clone())
+    }
+    let exit_code = run_protoc(protoc, proto_path, import_paths, dep_descriptors_path, staged_output)?
     if exit_code != 0 { return exit_code }
     let compiled_bytes = std.sys.Fs.read(staged_output)?
     let compiled_files = descriptor.parse_descriptor_set(compiled_bytes)?
-    let mismatches = find_dep_mismatches(compiled_files, request.deps)
+    let mismatches = find_dep_mismatches(compiled_files, deps_map)
     descriptor_sets.push(DescriptorSet { path: output.clone(), files: move compiled_files })
     reject_problems(find_conflicts(descriptor_sets))?
     reject_problems(mismatches)?
@@ -91,8 +105,34 @@ priv fn run(request_path: str, output: str, protoc: Vec<str>) -> u8 needs { std.
     0
 }
 
+priv fn collect_dep_import_paths(deps: Vec<DepRequest>) -> Map<str, Vec<str>> fails { Rejected } {
+    let result: Map<str, Vec<str>> = Map.new()
+    for dep in deps {
+        let sources = descriptor.collect_source_set(dep.sources) catch {
+            descriptor.MalformedDescriptor { reason } => fail Rejected { problems: ["${dep.label}: $reason"] }
+        }
+        let paths: Vec<str> = []
+        for source in sources {
+            paths.push(source.import_path.clone())
+        }
+        result.insert(dep.label.clone(), move paths)
+    }
+    result
+}
+
+priv fn stage_sources(proto_path: str, sources: [descriptor.ResolvedSource]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for source in sources {
+        let dest = std.path.join(proto_path, source.import_path)
+        match try std.path.parent(dest) {
+            .Ok(parent) => std.sys.Fs.make_dir_all(parent)?
+            .Err(_) => std.sys.Fs.make_dir_all(proto_path)?
+        }
+        std.sys.Fs.write(dest, std.sys.Fs.read(source.file)?)?
+    }
+}
+
 priv fn open_scratch_dir() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Env.var_non_empty("BUCK_SCRATCH_PATH") is .Some(base) {
+    if std.sys.Env.var_non_empty("WELD_SCRATCH_PATH") is .Some(base) {
         std.sys.Fs.make_dir_all(base)?
         return std.r#test.TempDir.new_in(std.sys.Fs.resolve(base)?, "compile_proto")?
     }
@@ -110,20 +150,20 @@ pub fn protoc_input_path(proto_path: str, import_path: str) -> str {
     if joined.starts_with("-") || joined.starts_with("@") { "./$joined" } else { joined }
 }
 
-priv fn run_protoc(protoc: Vec<str>, request: Request, dep_descriptors_path: str, output: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run_protoc(protoc: Vec<str>, proto_path_arg: str, import_paths: [str], dep_descriptors_path: str, output: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let command = std.sys.command(protoc[0])
     command.stdout = .Inherit
     command.stderr = .Inherit
     for argument in protoc.slice(1, protoc.len()) {
         std.sys.arg(mut command, argument)
     }
-    let proto_path = effective_proto_path(request.proto_path)
+    let proto_path = effective_proto_path(proto_path_arg)
     std.sys.arg(mut command, "--proto_path=$proto_path")
     std.sys.arg(mut command, "--descriptor_set_in=$dep_descriptors_path")
     std.sys.arg(mut command, "--descriptor_set_out=$output")
     std.sys.arg(mut command, "--include_source_info")
     std.sys.arg(mut command, "--retain_options")
-    for import_path in request.import_paths {
+    for import_path in import_paths {
         std.sys.arg(mut command, protoc_input_path(proto_path, import_path))
     }
     match std.sys.Process.run_status(command)?.status {

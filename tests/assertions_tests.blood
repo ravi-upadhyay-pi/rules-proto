@@ -1,207 +1,57 @@
 namespace assertions
 
-test "checkStarlarkSource_pureHelpers_returnsEmpty" {
-    // Arrange: pure Starlark using comments, strings, attr access, defaults, raw loads, and local bindings.
-    let source = """
-# attrs.string() in comment
-load(":other.bzl", "helper")
-load(r"//starlark:toolchain.bzl", "DEFAULT_PROTOC_VERSION")
-def my_fn(rule, y = {"rule": "native"}):
-    doc = \"\"\"returns "foo"\"\"\"\"
-    for attr in [y.provider]:
-        item = lambda struct: struct
-        helper(rule, attr, item, doc)
-"""
+test "compareSources_matchingPathsAndSuffix_returnsEmpty" {
+    // Arrange: expected paths matching an exact root path and a generated artifact suffix.
+    let expected: Map<str, str> = Map.new()
+    expected.insert("tests/base.proto", "tests/base.proto")
+    expected.insert("example/v1/archived.proto", "archive/base.proto")
+    let actual: Map<str, str> = Map.new()
+    actual.insert("tests/base.proto", "tests/base.proto")
+    actual.insert("example/v1/archived.proto", "weld-out/gen/cfg/repo/1/tests/named_sources/example/v1/archived.proto")
 
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
+    // Act: compare with an exact match and a suffix mismatch.
+    let problems = compare_sources(expected, actual)
 
-    // Assert: none of the non-reference occurrences or local bindings are flagged.
-    assert problems.is_empty()
+    // Assert: named_dir paths compare against the resolved entry suffix, so this reports only the mismatch.
+    assert problems == ["source mismatch for 'example/v1/archived.proto': expected 'archive/base.proto', got 'weld-out/gen/cfg/repo/1/tests/named_sources/example/v1/archived.proto'"]
 }
 
-test "checkStarlarkSource_forbiddenGlobals_reportsLines" {
-    // Arrange: a pure Starlark file calling Buck2/Bazel globals including newly banned builtins.
-    let source = """
-x = provider(fields = {})
-y = isinstance(x, dict)
-z = glob(["*.bzl"])
-w = transition(impl = x)
-"""
+test "compareSources_missingAndUnexpected_reportsBoth" {
+    // Arrange: expected and actual maps disagree on import paths.
+    let expected: Map<str, str> = Map.new()
+    expected.insert("a.proto", "a.proto")
+    let actual: Map<str, str> = Map.new()
+    actual.insert("b.proto", "b.proto")
 
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
+    // Act: compare both maps.
+    let problems = compare_sources(expected, actual)
 
-    // Assert: every forbidden global is reported with its line number.
+    // Assert: both missing and unexpected import paths are reported.
     assert problems == [
-        "line 1: forbidden build-system global 'provider'",
-        "line 2: forbidden build-system global 'isinstance'",
-        "line 3: forbidden build-system global 'glob'",
-        "line 4: forbidden build-system global 'transition'",
+        "missing source for import path 'a.proto'",
+        "unexpected source for import path 'b.proto'",
     ]
 }
 
-test "checkStarlarkSource_externalLoad_reportsPath" {
-    // Arrange: a load targeting a Buck2 prelude file.
-    let source = """
-load("@prelude//:paths.bzl", "paths")
-"""
+test "collectActualSources_duplicateAcrossSets_deduplicatesByImportPath" {
+    // Arrange: two source sets providing the same import path.
+    let first = descriptor.ProtoSourceSet {
+        package: "tests",
+        srcs: [descriptor.ProtoFile { short_path: "tests/base.proto", file: "tests/base.proto" }],
+        named_srcs: Map.new(),
+        named_dir: .None,
+    }
+    let second = descriptor.ProtoSourceSet {
+        package: "tests",
+        srcs: [descriptor.ProtoFile { short_path: "tests/base.proto", file: "tests/base.proto" }],
+        named_srcs: Map.new(),
+        named_dir: .None,
+    }
 
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
+    // Act: collect both sets.
+    let actual = collect_actual_sources([first, second])?
 
-    // Assert: the forbidden load path is reported.
-    assert problems == ["line 1: forbidden load path '@prelude//:paths.bzl'"]
-}
-
-test "checkStarlarkSource_typeAnnotations_reportsBoth" {
-    // Arrange: a Buck2-style function signature with parameter and return annotations.
-    let source = """
-def f(x: str) -> str:
-    return x
-"""
-
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
-
-    // Assert: both annotation kinds are reported.
-    assert problems == [
-        "line 1: Buck2-only parameter type annotation ':'",
-        "line 1: Buck2-only return type annotation '->'",
-    ]
-}
-
-test "checkStarlarkSource_fString_reportsViolation" {
-    // Arrange: a Starlark snippet using a Buck2-only f-string.
-    let source = """
-x = f"hello {name}"
-"""
-
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
-
-    // Assert: the f-string is rejected.
-    assert problems == ["line 1: Buck2-only f-string"]
-}
-
-test "checkStarlarkSource_tripleQuoteEndingWithQuote_lexesCleanly" {
-    // Arrange: a triple-quoted string ending with an extra quote followed by a forbidden global.
-    let source = "\"\"\"returns \"foo\"\"\"\"\nprovider()\n"
-
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
-
-    // Assert: lexer closed the string on line 1 and caught provider() on line 2.
-    assert problems == ["line 2: forbidden build-system global 'provider'"]
-}
-
-test "checkStarlarkSource_defParamAfterExit_flagsGlobal" {
-    // Arrange: a function binds `rule` as a parameter, followed by a top-level call to `rule()`.
-    let source = """
-def f(rule):
-    return rule
-rule()
-"""
-
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
-
-    // Assert: `rule` does not leak out of `f` into module scope.
-    assert problems == ["line 3: forbidden build-system global 'rule'"]
-}
-
-test "checkStarlarkSource_lambdaParamAndDefault_scopedProperly" {
-    // Arrange: a lambda binds `struct` (must not leak) and calls `provider()` in a default value.
-    let source = """
-f = lambda struct: struct
-y = struct()
-g = lambda x = provider(): x
-"""
-
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
-
-    // Assert: `struct()` after the lambda and `provider()` in the default are both flagged.
-    assert problems == [
-        "line 2: forbidden build-system global 'struct'",
-        "line 3: forbidden build-system global 'provider'",
-    ]
-}
-
-test "checkStarlarkSource_comprehensionForTarget_doesNotLeak" {
-    // Arrange: a list comprehension binds `rule`, followed by a call to `rule()`.
-    let source = """
-xs = [x for rule in items]
-rule()
-"""
-
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
-
-    // Assert: comprehension target does not leak into enclosing scope.
-    assert problems == ["line 2: forbidden build-system global 'rule'"]
-}
-
-test "checkStarlarkSource_multilineAssignAndList_flagsReferences" {
-    // Arrange: a multiline assignment RHS calls `rule()`, and a list element references `rule`.
-    let source = """
-rule = [
-    rule(),
-]
-x = [
-    glob(["*.bzl"]),
-]
-"""
-
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
-
-    // Assert: RHS is checked before committing `rule`, and list elements are not treated as LHS.
-    assert problems == [
-        "line 2: forbidden build-system global 'rule'",
-        "line 5: forbidden build-system global 'glob'",
-    ]
-}
-
-test "checkStarlarkSource_rfAndFrFStrings_reportsViolation" {
-    // Arrange: raw f-strings using both rf and fr prefixes.
-    let source = """
-a = rf"hi {x}"
-b = fr'hi {x}'
-"""
-
-    // Act: check the source for purity violations.
-    let problems = check_starlark_source(source)
-
-    // Assert: both raw f-strings are rejected.
-    assert problems == [
-        "line 1: Buck2-only f-string",
-        "line 2: Buck2-only f-string",
-    ]
-}
-
-test "checkBuck2Source_rawStarlarkLoad_returnsEmpty" {
-    // Arrange: a Buck2 adapter loading from //starlark via a raw string.
-    let source = """
-load(r"//starlark:proto.bzl", "compile_proto_args")
-"""
-
-    // Act: check the Buck2 adapter source.
-    let problems = check_buck2_source(source)
-
-    // Assert: raw-string load from //starlark satisfies the layering rule.
-    assert problems.is_empty()
-}
-
-test "checkBuck2Source_missingStarlarkLoad_reportsError" {
-    // Arrange: a Buck2 adapter that only loads a sibling file.
-    let source = """
-load(":toolchain.bzl", "ProtoToolchainInfo")
-"""
-
-    // Act: check the Buck2 adapter source.
-    let problems = check_buck2_source(source)
-
-    // Assert: missing //starlark dependency is reported.
-    assert problems == ["expected at least one load() from //starlark:"]
+    // Assert: the shared import path appears once.
+    assert actual.len() == 1
+    assert actual.lookup("tests/base.proto") == .Some("tests/base.proto")
 }

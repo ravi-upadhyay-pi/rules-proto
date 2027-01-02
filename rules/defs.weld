@@ -1,0 +1,98 @@
+// Native Weldlang rule and provider for checking `.proto` files and sharing them between targets.
+
+struct ProtoFile {
+    short_path: str
+    file: Artifact
+}
+
+struct ProtoSourceSet {
+    package: str
+    srcs: Vec<ProtoFile> = []
+    named_srcs: Map<str, Artifact> = {}
+    named_dir: Option<Artifact> = None
+}
+
+struct ProtoDep {
+    label: str
+    sources: ProtoSourceSet
+}
+
+struct ProtoInfo {
+    descriptor_set: Artifact
+    direct_sources: ProtoSourceSet
+    transitive_descriptor_sets: Vec<Artifact>
+    transitive_sources: Vec<ProtoSourceSet>
+    transitive_inputs: Vec<Artifact>
+}
+
+// Compiles `.proto` files under their import paths. Fails on invalid files, on `deps` that do not match the imports,
+// and if two different files share an import path.
+rule proto_library(
+    srcs: Vec<File> = [],
+    named_srcs: Map<str, File> = {},
+    deps: Vec<Dep> = [],
+    protoc: ExecDep = read_config("proto", "toolchain", "@rules_proto//rules:protoc"),
+    compile_proto: ExecDep = "@rules_proto//tools:compile_proto",
+) {
+    let direct = make_source_set(ctx, srcs, named_srcs)
+    let dep_descriptor_sets = tset(children: [dep.ProtoInfo.transitive_descriptor_sets for dep in deps])
+    let direct_inputs = source_inputs(direct)
+    let request = write_compile_request(ctx, direct, deps, dep_descriptor_sets)
+    let descriptor_set = ctx.actions.run(
+        category: "protoc",
+        cmd: [compile_proto.RunInfo.args, request, "$(out)", protoc.ProtoToolchainInfo.protoc],
+        inputs: [request, protoc.ProtoToolchainInfo.protoc] + dep_descriptor_sets + direct_inputs,
+        out: "${ctx.name}.desc",
+    )
+    return [
+        DefaultInfo { outputs: [descriptor_set] },
+        ProtoInfo {
+            descriptor_set: descriptor_set,
+            direct_sources: direct,
+            transitive_descriptor_sets: tset(
+                items: [descriptor_set],
+                children: [dep.ProtoInfo.transitive_descriptor_sets for dep in deps],
+            ),
+            transitive_sources: tset(
+                items: [direct],
+                children: [dep.ProtoInfo.transitive_sources for dep in deps],
+            ),
+            transitive_inputs: tset(
+                items: direct_inputs,
+                children: [dep.ProtoInfo.transitive_inputs for dep in deps],
+            ),
+        },
+    ]
+}
+
+fn make_source_set(ctx, srcs: Vec<Artifact>, named_srcs: Map<str, Artifact>) -> ProtoSourceSet {
+    let named_dir = if named_srcs == {} {
+        None
+    } else {
+        ctx.actions.symlinked_dir(out: "named_sources", entries: named_srcs)
+    }
+    return ProtoSourceSet {
+        package: ctx.label.package,
+        srcs: [ProtoFile { short_path: src.short_path, file: src } for src in srcs],
+        named_srcs: named_srcs,
+        named_dir: named_dir,
+    }
+}
+
+fn source_inputs(direct: ProtoSourceSet) -> Vec<Artifact> {
+    let files = [entry.file for entry in direct.srcs]
+    if direct.named_dir == None { return files }
+    return files + [direct.named_dir]
+}
+
+fn write_compile_request(ctx, direct: ProtoSourceSet, deps: Vec<Dep>, dep_descriptor_sets: Vec<Artifact>) -> Artifact {
+    return ctx.actions.write_json(
+        out: "compile_proto.json",
+        content: {
+            "dep_descriptor_sets": dep_descriptor_sets,
+            "deps": [ProtoDep { label: dep.label.raw_target, sources: dep.ProtoInfo.direct_sources } for dep in deps],
+            "sources": direct,
+        },
+        with_inputs: true,
+    )
+}
